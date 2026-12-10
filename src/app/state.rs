@@ -9,6 +9,7 @@ use crate::api::{
 };
 use crate::core::{SavedAccount, StorageRepository};
 use crate::ui::courses::ActivityDetailData;
+use crate::ui::quiz_view::QuizOverviewData;
 
 /// Holds all Moodle domain collections for the currently active account.
 #[derive(Default)]
@@ -26,6 +27,7 @@ pub struct WorkspaceState {
     pub course_grades: HashMap<i64, Vec<GradeItem>>,
     pub course_pages: HashMap<i64, Vec<PageModule>>,
     pub course_quizzes: HashMap<i64, Vec<QuizModule>>,
+    pub quiz_overviews: HashMap<i64, QuizOverviewData>,
     pub activity_details: HashMap<i64, ActivityDetailData>,
     pub notifications: Vec<PopupNotification>,
     pub unread_notifications: i64,
@@ -68,6 +70,7 @@ impl WorkspaceState {
         self.course_grades.clear();
         self.course_pages.clear();
         self.course_quizzes.clear();
+        self.quiz_overviews.clear();
         self.activity_details.clear();
         self.conversation_messages.clear();
     }

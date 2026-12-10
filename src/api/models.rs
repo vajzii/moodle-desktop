@@ -535,6 +535,135 @@ pub struct QuizModule {
     pub attempts: i64,
     #[serde(default, deserialize_with = "de_f64_opt")]
     pub grade: Option<f64>,
+    #[serde(default, deserialize_with = "de_f64_opt")]
+    pub sumgrades: Option<f64>,
+    #[serde(default, deserialize_with = "de_bool_or_int")]
+    pub hasfeedback: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct QuizAccessInfo {
+    #[serde(default, deserialize_with = "de_bool_or_int")]
+    pub canattempt: bool,
+    #[serde(default, deserialize_with = "de_bool_or_int")]
+    pub canreviewmyattempts: bool,
+    #[serde(default)]
+    pub accessrules: Vec<String>,
+    #[serde(default)]
+    pub preventaccessreasons: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct QuizAttemptsResponse {
+    #[serde(default)]
+    pub attempts: Vec<QuizAttempt>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct QuizAttempt {
+    #[serde(default, deserialize_with = "de_i64_default")]
+    pub id: i64,
+    #[serde(default, deserialize_with = "de_i64_default")]
+    pub quiz: i64,
+    #[serde(default, deserialize_with = "de_i64_default")]
+    pub userid: i64,
+    #[serde(default, deserialize_with = "de_i64_default")]
+    pub attempt: i64,
+    #[serde(default, deserialize_with = "de_i64_default")]
+    pub uniqueid: i64,
+    #[serde(default)]
+    pub layout: String,
+    #[serde(default, deserialize_with = "de_i64_default")]
+    pub currentpage: i64,
+    #[serde(default)]
+    pub state: String,
+    #[serde(default, deserialize_with = "de_i64_default")]
+    pub timestart: i64,
+    #[serde(default, deserialize_with = "de_i64_default")]
+    pub timefinish: i64,
+    #[serde(default, deserialize_with = "de_i64_default")]
+    pub timemodified: i64,
+    #[serde(default, deserialize_with = "de_f64_opt")]
+    pub sumgrades: Option<f64>,
+}
+
+impl QuizAttempt {
+    /// Computes total number of pages from Moodle's comma-separated layout string (0 denotes page breaks).
+    pub fn total_pages(&self) -> i64 {
+        let breaks = self
+            .layout
+            .split(',')
+            .filter(|tok| tok.trim() == "0")
+            .count() as i64;
+        breaks.max(1)
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct QuizStartAttemptResponse {
+    pub attempt: QuizAttempt,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QuizAttemptDataResponse {
+    pub attempt: QuizAttempt,
+    #[serde(default, deserialize_with = "de_i64_default")]
+    pub nextpage: i64,
+    #[serde(default)]
+    pub questions: Vec<QuizQuestion>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QuizQuestion {
+    #[serde(default, deserialize_with = "de_i64_default")]
+    pub slot: i64,
+    #[serde(rename = "type", default)]
+    pub question_type: String,
+    #[serde(default, deserialize_with = "de_i64_default")]
+    pub page: i64,
+    #[serde(default)]
+    pub html: String,
+    #[serde(default, deserialize_with = "de_i64_default")]
+    pub sequencecheck: i64,
+    #[serde(default, deserialize_with = "de_opt_string")]
+    pub number: Option<String>,
+    #[serde(default, deserialize_with = "de_opt_string")]
+    pub state: Option<String>,
+    #[serde(default, deserialize_with = "de_opt_string")]
+    pub status: Option<String>,
+    #[serde(default, deserialize_with = "de_opt_string")]
+    pub mark: Option<String>,
+    #[serde(default, deserialize_with = "de_f64_opt")]
+    pub maxmark: Option<f64>,
+    #[serde(default, deserialize_with = "de_bool_or_int")]
+    pub flagged: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct QuizProcessAttemptResponse {
+    #[serde(default)]
+    pub state: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QuizAttemptReviewResponse {
+    #[serde(default, deserialize_with = "de_opt_string")]
+    pub grade: Option<String>,
+    pub attempt: QuizAttempt,
+    #[serde(default)]
+    pub questions: Vec<QuizQuestion>,
+    #[serde(default)]
+    pub additionaldata: Vec<QuizAdditionalData>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QuizAdditionalData {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub content: String,
 }
 
 /// Forum models

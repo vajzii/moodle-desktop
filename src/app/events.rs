@@ -5,10 +5,11 @@ use std::path::PathBuf;
 use crate::api::{
     Assignment, AttendanceSession, CalendarEvent, Conversation, ConversationMessage, Course,
     CourseSection, Forum, ForumDiscussion, ForumPost, GradeItem, MobilePluginContent, PageModule,
-    PopupNotification, QuizModule, SiteInfo, SitePublicConfig, SubmissionStatusResponse,
+    PopupNotification, QuizAccessInfo, QuizAttempt, QuizAttemptDataResponse,
+    QuizAttemptReviewResponse, QuizModule, SiteInfo, SitePublicConfig, SubmissionStatusResponse,
 };
 use crate::core::notifications::NotificationTarget;
-use crate::core::SavedAccount;
+use crate::core::{SavedAccount, UpdateRelease};
 
 /// Events delivered from background Tokio tasks and file dialogs to [`crate::app::MoodleDesktopApp`].
 pub enum AppEvent {
@@ -90,4 +91,40 @@ pub enum AppEvent {
     },
     /// Emitted when the user clicks a Windows/OS desktop toast notification.
     NotificationActivated(NotificationTarget),
+    /// Native interactive quiz events
+    QuizOverviewLoaded {
+        quiz_id: i64,
+        access_info: Result<QuizAccessInfo, String>,
+        attempts: Result<Vec<QuizAttempt>, String>,
+    },
+    QuizSessionOpened {
+        quiz: QuizModule,
+        web_url: Option<String>,
+        result: Result<QuizAttemptDataResponse, String>,
+    },
+    QuizPageLoaded {
+        result: Result<QuizAttemptDataResponse, String>,
+        saved_only: bool,
+    },
+    QuizAttemptFinished {
+        quiz_id: i64,
+        attempt_id: i64,
+        quiz_name: String,
+        web_url: Option<String>,
+        result: Result<String, String>,
+    },
+    QuizReviewLoaded {
+        quiz_name: String,
+        web_url: Option<String>,
+        result: Result<QuizAttemptReviewResponse, String>,
+    },
+    /// In-app GitHub Releases auto-updater events
+    UpdateCheckCompleted {
+        result: Result<Option<UpdateRelease>, String>,
+        manual: bool,
+    },
+    UpdateDownloaded {
+        version: String,
+        result: Result<(PathBuf, bool), String>,
+    },
 }

@@ -14,6 +14,10 @@ use crate::api::{
 use crate::core::html::{decode_moodle_text, parse_mobile_template_blocks, HtmlBlock};
 
 use super::icons::{paint_icon, paint_icon_in_rect, Icon};
+use super::quiz_view::{
+    render_quiz_review, render_quiz_runner, ActiveQuizSession, QuizOverviewData, QuizReviewSession,
+    QuizRunnerAction,
+};
 use super::theme::{
     compact_card_frame, course_banner_color, format_filesize, format_relative_due,
     format_timestamp, icon_only_button, module_badge_style, pill_badge, primary_button,
@@ -85,6 +89,9 @@ pub struct CoursesViewState {
     pub selected_discussion_id: Option<i64>,
     pub reply_subject: String,
     pub reply_body: String,
+    pub active_quiz: Option<ActiveQuizSession>,
+    pub quiz_review: Option<QuizReviewSession>,
+    pub quiz_passwords: HashMap<i64, String>,
 }
 
 impl CoursesViewState {
@@ -134,6 +141,19 @@ pub enum CoursesAction {
         subject: String,
         message: String,
     },
+    LoadQuizOverview(i64),
+    StartOrResumeQuiz {
+        quiz: QuizModule,
+        web_url: Option<String>,
+        existing_attempt: Option<crate::api::QuizAttempt>,
+        password: Option<String>,
+    },
+    OpenQuizReview {
+        quiz_name: String,
+        web_url: Option<String>,
+        attempt_id: i64,
+    },
+    QuizRunner(QuizRunnerAction),
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -153,10 +173,25 @@ pub fn render_courses_view(
     course_grades: &HashMap<i64, Vec<GradeItem>>,
     course_pages: &HashMap<i64, Vec<PageModule>>,
     course_quizzes: &HashMap<i64, Vec<QuizModule>>,
+    quiz_overviews: &HashMap<i64, QuizOverviewData>,
     activity_details: &HashMap<i64, ActivityDetailData>,
     timeline_events: &[CalendarEvent],
     loading_course: bool,
 ) -> Option<CoursesAction> {
+    if let Some(session) = &mut state.active_quiz {
+        if let Some(act) = render_quiz_runner(ui, pal, session) {
+            return Some(CoursesAction::QuizRunner(act));
+        }
+        return None;
+    }
+
+    if let Some(review) = &state.quiz_review {
+        if render_quiz_review(ui, pal, review) {
+            state.quiz_review = None;
+        }
+        return None;
+    }
+
     if let Some(course_id) = state.selected_course_id {
         if let Some(course) = courses.iter().find(|c| c.id == course_id) {
             return render_course_detail(
@@ -175,6 +210,7 @@ pub fn render_courses_view(
                 course_grades.get(&course_id).map(Vec::as_slice),
                 course_pages.get(&course_id).map(Vec::as_slice),
                 course_quizzes.get(&course_id).map(Vec::as_slice),
+                quiz_overviews,
                 activity_details,
                 timeline_events,
                 loading_course,
@@ -440,6 +476,7 @@ fn render_course_detail(
     grades: Option<&[GradeItem]>,
     pages: Option<&[PageModule]>,
     quizzes: Option<&[QuizModule]>,
+    quiz_overviews: &HashMap<i64, QuizOverviewData>,
     activity_details: &HashMap<i64, ActivityDetailData>,
     timeline_events: &[CalendarEvent],
     loading_course: bool,
@@ -575,6 +612,7 @@ fn render_course_detail(
                                 grades,
                                 pages,
                                 quizzes,
+                                quiz_overviews,
                                 activity_details,
                                 state,
                             ) {
@@ -625,6 +663,7 @@ fn render_course_detail(
                 grades,
                 pages,
                 quizzes,
+                quiz_overviews,
                 activity_details,
                 state,
             ) {
@@ -653,6 +692,7 @@ fn render_course_tab_body(
     grades: Option<&[GradeItem]>,
     pages: Option<&[PageModule]>,
     quizzes: Option<&[QuizModule]>,
+    quiz_overviews: &HashMap<i64, QuizOverviewData>,
     activity_details: &HashMap<i64, ActivityDetailData>,
     state: &mut CoursesViewState,
 ) -> Option<CoursesAction> {
@@ -677,6 +717,7 @@ fn render_course_tab_body(
                         sec,
                         pages,
                         quizzes,
+                        quiz_overviews,
                         grades,
                         activity_details,
                         state,
@@ -960,6 +1001,7 @@ fn render_course_section(
     sec: &CourseSection,
     pages: Option<&[PageModule]>,
     quizzes: Option<&[QuizModule]>,
+    quiz_overviews: &HashMap<i64, QuizOverviewData>,
     grades: Option<&[GradeItem]>,
     activity_details: &HashMap<i64, ActivityDetailData>,
     state: &mut CoursesViewState,
@@ -1035,6 +1077,7 @@ fn render_course_section(
                         module,
                         pages,
                         quizzes,
+                        quiz_overviews,
                         grades,
                         activity_details.get(&module.id),
                         state,
@@ -1059,6 +1102,7 @@ fn render_module_row(
     module: &CourseModule,
     pages: Option<&[PageModule]>,
     quizzes: Option<&[QuizModule]>,
+    quiz_overviews: &HashMap<i64, QuizOverviewData>,
     grades: Option<&[GradeItem]>,
     activity_detail: Option<&ActivityDetailData>,
     state: &mut CoursesViewState,
@@ -1327,17 +1371,288 @@ fn render_module_row(
                                                 );
                                             }
                                         });
-                                        if let Some(url) = &module.url {
-                                            ui.add_space(8.0);
-                                            if primary_icon_button(
-                                                ui,
-                                                Icon::ExternalLink,
-                                                "Open Quiz in Browser",
-                                            )
-                                            .clicked()
-                                            {
-                                                let _ = open::that(url);
+
+                                        // Native Quiz Overview, Attempts & Interactive Launch
+                                        ui.add_space(8.0);
+                                        let overview = quiz_overviews.get(&quiz.id);
+                                        if let Some(ov) = overview {
+                                            if ov.loading {
+                                                ui.horizontal(|ui| {
+                                                    ui.spinner();
+                                                    ui.label(
+                                                        RichText::new("Loading quiz attempts...")
+                                                            .size(12.0)
+                                                            .color(pal.text_muted),
+                                                    );
+                                                });
+                                            } else {
+                                                if let Some(err) = &ov.error {
+                                                    ui.label(
+                                                        RichText::new(err)
+                                                            .size(12.0)
+                                                            .color(MOODLE_RED),
+                                                    );
+                                                    ui.add_space(4.0);
+                                                }
+                                                if let Some(access) = &ov.access_info {
+                                                    for reason in &access.preventaccessreasons {
+                                                        let clean = decode_moodle_text(reason);
+                                                        if !clean.is_empty() {
+                                                            ui.label(
+                                                                RichText::new(clean)
+                                                                    .size(12.0)
+                                                                    .color(MOODLE_ORANGE),
+                                                            );
+                                                        }
+                                                    }
+                                                }
+
+                                                if !ov.attempts.is_empty() {
+                                                    ui.add_space(4.0);
+                                                    ui.label(
+                                                        RichText::new("Your Attempts")
+                                                            .size(12.0)
+                                                            .strong()
+                                                            .color(pal.text_secondary),
+                                                    );
+                                                    ui.add_space(4.0);
+                                                    for att in &ov.attempts {
+                                                        Frame::NONE
+                                                            .fill(pal.bg_subtle)
+                                                            .stroke(Stroke::new(
+                                                                1.0_f32,
+                                                                pal.border_subtle,
+                                                            ))
+                                                            .corner_radius(CornerRadius::same(7))
+                                                            .inner_margin(Margin::symmetric(10, 6))
+                                                            .show(ui, |ui| {
+                                                                ui.set_min_width(
+                                                                    ui.available_width(),
+                                                                );
+                                                                ui.horizontal(|ui| {
+                                                                    ui.label(
+                                                                        RichText::new(format!(
+                                                                            "Attempt #{}",
+                                                                            att.attempt.max(1)
+                                                                        ))
+                                                                        .size(12.0)
+                                                                        .strong()
+                                                                        .color(pal.text_primary),
+                                                                    );
+                                                                    pill_badge(
+                                                                        ui,
+                                                                        &att.state,
+                                                                        if att.state == "inprogress"
+                                                                        {
+                                                                            pal.orange_soft
+                                                                        } else {
+                                                                            pal.bg_card
+                                                                        },
+                                                                        if att.state == "inprogress"
+                                                                        {
+                                                                            MOODLE_ORANGE
+                                                                        } else {
+                                                                            pal.text_secondary
+                                                                        },
+                                                                    );
+                                                                    if let Some(sg) = att.sumgrades
+                                                                    {
+                                                                        let score_txt = match quiz
+                                                                            .sumgrades
+                                                                        {
+                                                                            Some(max_s)
+                                                                                if max_s > 0.0 =>
+                                                                            {
+                                                                                format!(
+                                                                                    "{sg:.2} / {max_s:.2}"
+                                                                                )
+                                                                            }
+                                                                            _ => format!("{sg:.2}"),
+                                                                        };
+                                                                        ui.label(
+                                                                            RichText::new(score_txt)
+                                                                                .size(12.0)
+                                                                                .color(MOODLE_GREEN),
+                                                                        );
+                                                                    }
+                                                                    ui.with_layout(
+                                                                        Layout::right_to_left(
+                                                                            Align::Center,
+                                                                        ),
+                                                                        |ui| {
+                                                                            if att.state
+                                                                                == "inprogress"
+                                                                            {
+                                                                                if primary_icon_button(
+                                                                                    ui,
+                                                                                    Icon::ChevronRight,
+                                                                                    "Continue Attempt",
+                                                                                )
+                                                                                .clicked()
+                                                                                {
+                                                                                    action = Some(
+                                                                                        CoursesAction::StartOrResumeQuiz {
+                                                                                            quiz: quiz.clone(),
+                                                                                            web_url: module.url.clone(),
+                                                                                            existing_attempt: Some(att.clone()),
+                                                                                            password: None,
+                                                                                        },
+                                                                                    );
+                                                                                }
+                                                                            } else if ui
+                                                                                .add(
+                                                                                    secondary_button(
+                                                                                        "Review",
+                                                                                        pal,
+                                                                                    ),
+                                                                                )
+                                                                                .clicked()
+                                                                            {
+                                                                                action = Some(
+                                                                                    CoursesAction::OpenQuizReview {
+                                                                                        quiz_name: quiz.name.clone(),
+                                                                                        web_url: module.url.clone(),
+                                                                                        attempt_id: att.id,
+                                                                                    },
+                                                                                );
+                                                                            }
+                                                                        },
+                                                                    );
+                                                                });
+                                                            });
+                                                        ui.add_space(4.0);
+                                                    }
+                                                }
+
+                                                let in_progress = ov
+                                                    .attempts
+                                                    .iter()
+                                                    .find(|a| a.state == "inprogress")
+                                                    .cloned();
+                                                let can_start = ov
+                                                    .access_info
+                                                    .as_ref()
+                                                    .map(|a| a.canattempt)
+                                                    .unwrap_or(true);
+                                                let needs_password = ov
+                                                    .access_info
+                                                    .as_ref()
+                                                    .map(|a| {
+                                                        a.accessrules.iter().any(|r| {
+                                                            r.to_ascii_lowercase()
+                                                                .contains("password")
+                                                        })
+                                                    })
+                                                    .unwrap_or(false);
+
+                                                if needs_password && in_progress.is_none() {
+                                                    ui.add_space(4.0);
+                                                    let pwd = state
+                                                        .quiz_passwords
+                                                        .entry(quiz.id)
+                                                        .or_default();
+                                                    ui.add(
+                                                        TextEdit::singleline(pwd)
+                                                            .password(true)
+                                                            .desired_width(220.0)
+                                                            .hint_text("Quiz password (if required)"),
+                                                    );
+                                                }
+
+                                                ui.add_space(6.0);
+                                                ui.horizontal(|ui| {
+                                                    if let Some(att) = in_progress {
+                                                        if primary_icon_button(
+                                                            ui,
+                                                            Icon::ChevronRight,
+                                                            "Continue Quiz In-App",
+                                                        )
+                                                        .clicked()
+                                                        {
+                                                            action = Some(
+                                                                CoursesAction::StartOrResumeQuiz {
+                                                                    quiz: quiz.clone(),
+                                                                    web_url: module.url.clone(),
+                                                                    existing_attempt: Some(att),
+                                                                    password: None,
+                                                                },
+                                                            );
+                                                        }
+                                                    } else if can_start {
+                                                        if primary_icon_button(
+                                                            ui,
+                                                            Icon::Check,
+                                                            "Start Quiz In-App",
+                                                        )
+                                                        .clicked()
+                                                        {
+                                                            let pwd = state
+                                                                .quiz_passwords
+                                                                .get(&quiz.id)
+                                                                .cloned()
+                                                                .filter(|s| !s.trim().is_empty());
+                                                            action = Some(
+                                                                CoursesAction::StartOrResumeQuiz {
+                                                                    quiz: quiz.clone(),
+                                                                    web_url: module.url.clone(),
+                                                                    existing_attempt: None,
+                                                                    password: pwd,
+                                                                },
+                                                            );
+                                                        }
+                                                    }
+
+                                                    if ui
+                                                        .add(secondary_button("Refresh", pal))
+                                                        .clicked()
+                                                    {
+                                                        action =
+                                                            Some(CoursesAction::LoadQuizOverview(
+                                                                quiz.id,
+                                                            ));
+                                                    }
+
+                                                    if let Some(url) = &module.url {
+                                                        if secondary_icon_button(
+                                                            ui,
+                                                            pal,
+                                                            Icon::ExternalLink,
+                                                            "Open in Browser",
+                                                        )
+                                                        .clicked()
+                                                        {
+                                                            let _ = open::that(url);
+                                                        }
+                                                    }
+                                                });
                                             }
+                                        } else {
+                                            ui.horizontal(|ui| {
+                                                if primary_icon_button(
+                                                    ui,
+                                                    Icon::Check,
+                                                    "Load Quiz & Attempts",
+                                                )
+                                                .clicked()
+                                                {
+                                                    action =
+                                                        Some(CoursesAction::LoadQuizOverview(
+                                                            quiz.id,
+                                                        ));
+                                                }
+                                                if let Some(url) = &module.url {
+                                                    if secondary_icon_button(
+                                                        ui,
+                                                        pal,
+                                                        Icon::ExternalLink,
+                                                        "Open in Browser",
+                                                    )
+                                                    .clicked()
+                                                    {
+                                                        let _ = open::that(url);
+                                                    }
+                                                }
+                                            });
                                         }
                                     });
                                 ui.add_space(6.0);
@@ -1464,6 +1779,10 @@ fn toggle_module_expand(
         state.expanded_modules.remove(&module.id);
     } else {
         state.expanded_modules.insert(module.id);
+        if module.modname == "quiz" {
+            *action = Some(CoursesAction::LoadQuizOverview(module.instance));
+            return;
+        }
         // Trigger mobile plugin content fetch for attendance and any non-file/non-page/non-quiz plugin
         let needs_plugin_fetch = matches!(
             module.modname.as_str(),

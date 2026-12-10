@@ -15,10 +15,12 @@ use egui::{Color32, RichText};
 use tracing::{error, info, warn};
 
 use crate::api::{CourseSection, MoodleClient};
+use crate::core::autostart::AutostartManager;
 use crate::core::notifications::NotificationTarget;
 use crate::core::{
     load_moodle_logo_color_image, AppSettings, NotificationService, RecentSite, SavedAccount,
-    StorageRepository, SystemTrayController, TrayAction,
+    StorageRepository, SystemTrayController, TrayAction, UpdateRelease, UpdateService,
+    UpdateStatus,
 };
 use crate::ui::calendar::{render_calendar_view, CalendarAction, CalendarViewState};
 use crate::ui::courses::{
@@ -30,8 +32,13 @@ use crate::ui::more_view::{render_more_view, MoreAction};
 use crate::ui::notifications_view::{
     render_notifications_view, NotificationsAction, NotificationsViewState,
 };
+use crate::ui::quiz_view::{
+    ActiveQuizSession, QuizOverviewData, QuizReviewSession, QuizRunnerAction,
+};
 use crate::ui::site_selector::{render_site_selector, SiteSelectorAction, SiteSelectorState};
-use crate::ui::theme::{apply_moodle_theme, configure_fonts, MOODLE_GREEN, MOODLE_RED};
+use crate::ui::theme::{
+    apply_moodle_theme, configure_fonts, MOODLE_GREEN, MOODLE_ORANGE, MOODLE_RED,
+};
 
 use self::events::AppEvent;
 use self::sidebar::{NavTab, SidebarAction, SidebarView};
@@ -87,6 +94,8 @@ pub struct MoodleDesktopApp {
     has_done_initial_poll: bool,
     last_poll_at: Instant,
     toast: Option<ToastBanner>,
+    update_status: UpdateStatus,
+    update_banner_dismissed: bool,
 }
 
 impl MoodleDesktopApp {
@@ -98,7 +107,8 @@ impl MoodleDesktopApp {
         let storage = StorageRepository::open().expect("Failed to open local storage");
         let notifications =
             NotificationService::new(storage.data_dir(), tx.clone(), cc.egui_ctx.clone());
-        let settings = storage.load_settings();
+        let mut settings = storage.load_settings();
+        settings.start_on_login = AutostartManager::is_enabled();
         let recent_sites = storage.list_recent_sites().unwrap_or_default();
         let saved_accounts = storage.list_accounts().unwrap_or_default();
         let active_account = storage.get_active_account().unwrap_or(None);
@@ -157,13 +167,62 @@ impl MoodleDesktopApp {
             has_done_initial_poll: false,
             last_poll_at: Instant::now(),
             toast: None,
+            update_status: UpdateStatus::Idle,
+            update_banner_dismissed: false,
         };
 
         if let Some(acc) = active_account {
             app.activate_account(acc, &cc.egui_ctx);
         }
 
+        if app.settings.auto_check_updates {
+            app.check_for_updates(&cc.egui_ctx, false);
+        }
+
         app
+    }
+
+    fn check_for_updates(&mut self, ctx: &egui::Context, manual: bool) {
+        self.update_status = UpdateStatus::Checking;
+        let tx = self.tx.clone();
+        let ctx_c = ctx.clone();
+        self.rt.spawn(async move {
+            let res = UpdateService::check_for_updates()
+                .await
+                .map_err(|e| e.to_string());
+            let _ = tx.send(AppEvent::UpdateCheckCompleted {
+                result: res,
+                manual,
+            });
+            ctx_c.request_repaint();
+        });
+    }
+
+    fn download_update(&mut self, release: UpdateRelease, ctx: &egui::Context) {
+        let filename = release
+            .installer_asset
+            .as_ref()
+            .map(|a| a.name.clone())
+            .unwrap_or_else(|| "installer".into());
+        let version = release.version.clone();
+        self.update_status = UpdateStatus::Downloading {
+            version: version.clone(),
+            filename: filename.clone(),
+        };
+        let updates_dir = self.storage.data_dir().join("updates");
+        let tx = self.tx.clone();
+        let ctx_c = ctx.clone();
+        self.show_toast(format!("Downloading Moodle Desktop v{version}..."), false);
+        self.rt.spawn(async move {
+            let res = UpdateService::download_update(&release, &updates_dir)
+                .await
+                .map_err(|e| e.to_string());
+            let _ = tx.send(AppEvent::UpdateDownloaded {
+                version,
+                result: res,
+            });
+            ctx_c.request_repaint();
+        });
     }
 
     fn show_toast(&mut self, text: impl Into<String>, is_error: bool) {
@@ -748,6 +807,156 @@ impl MoodleDesktopApp {
                         }
                     }
                 }
+                AppEvent::QuizOverviewLoaded {
+                    quiz_id,
+                    access_info,
+                    attempts,
+                } => {
+                    let error = match (&access_info, &attempts) {
+                        (Err(e1), Err(e2)) => Some(format!("{e1}; {e2}")),
+                        (Err(e), _) | (_, Err(e)) => Some(e.clone()),
+                        _ => None,
+                    };
+                    self.workspace.quiz_overviews.insert(
+                        quiz_id,
+                        QuizOverviewData {
+                            loading: false,
+                            access_info: access_info.ok(),
+                            attempts: attempts.unwrap_or_default(),
+                            error,
+                        },
+                    );
+                }
+                AppEvent::QuizSessionOpened {
+                    quiz,
+                    web_url,
+                    result,
+                } => match result {
+                    Ok(data) => {
+                        let page = data.attempt.currentpage.max(0);
+                        let session = ActiveQuizSession::new(
+                            quiz,
+                            web_url,
+                            data.attempt,
+                            page,
+                            data.nextpage,
+                            data.questions,
+                        );
+                        self.courses_state.quiz_review = None;
+                        self.courses_state.active_quiz = Some(session);
+                    }
+                    Err(e) => self.show_toast(format!("Could not open quiz attempt: {e}"), true),
+                },
+                AppEvent::QuizPageLoaded { result, saved_only } => match result {
+                    Ok(data) => {
+                        if let Some(session) = &mut self.courses_state.active_quiz {
+                            let page = data
+                                .questions
+                                .first()
+                                .map(|q| q.page)
+                                .unwrap_or(data.attempt.currentpage);
+                            session.attempt = data.attempt;
+                            session.load_page(page, data.nextpage, data.questions);
+                        }
+                        if saved_only {
+                            self.show_toast("Quiz progress saved.", false);
+                        }
+                    }
+                    Err(e) => {
+                        if let Some(session) = &mut self.courses_state.active_quiz {
+                            session.busy = false;
+                            session.error = Some(e.clone());
+                        }
+                        self.show_toast(format!("Quiz save/navigation failed: {e}"), true);
+                    }
+                },
+                AppEvent::QuizAttemptFinished {
+                    quiz_id,
+                    attempt_id,
+                    quiz_name,
+                    web_url,
+                    result,
+                } => match result {
+                    Ok(_) => {
+                        self.courses_state.active_quiz = None;
+                        self.show_toast("Quiz submitted! Loading review...", false);
+                        self.handle_courses_action(CoursesAction::LoadQuizOverview(quiz_id), ctx);
+                        self.handle_courses_action(
+                            CoursesAction::OpenQuizReview {
+                                quiz_name,
+                                web_url,
+                                attempt_id,
+                            },
+                            ctx,
+                        );
+                    }
+                    Err(e) => {
+                        if let Some(session) = &mut self.courses_state.active_quiz {
+                            session.busy = false;
+                            session.confirm_finish = false;
+                            session.error = Some(e.clone());
+                        }
+                        self.show_toast(format!("Quiz submission failed: {e}"), true);
+                    }
+                },
+                AppEvent::QuizReviewLoaded {
+                    quiz_name,
+                    web_url,
+                    result,
+                } => match result {
+                    Ok(review) => {
+                        self.courses_state.quiz_review =
+                            Some(QuizReviewSession::new(quiz_name, web_url, review));
+                    }
+                    Err(e) => self.show_toast(format!("Could not load quiz review: {e}"), true),
+                },
+                AppEvent::UpdateCheckCompleted { result, manual } => match result {
+                    Ok(Some(release)) => {
+                        self.update_banner_dismissed = false;
+                        if manual {
+                            self.show_toast(
+                                format!("Update available: v{}", release.version),
+                                false,
+                            );
+                        }
+                        self.update_status = UpdateStatus::Available(release);
+                    }
+                    Ok(None) => {
+                        self.update_status = UpdateStatus::UpToDate;
+                        if manual {
+                            self.show_toast("You are running the latest version!", false);
+                        }
+                    }
+                    Err(e) => {
+                        if manual {
+                            self.update_status = UpdateStatus::Error(e.clone());
+                            self.show_toast(format!("Update check failed: {e}"), true);
+                        } else {
+                            warn!("Background update check failed: {e}");
+                            self.update_status = UpdateStatus::Idle;
+                        }
+                    }
+                },
+                AppEvent::UpdateDownloaded { version, result } => match result {
+                    Ok((path, sha256_verified)) => {
+                        let msg = if sha256_verified {
+                            format!("Downloaded v{version} (SHA-256 verified). Launching installer...")
+                        } else {
+                            format!("Downloaded v{version}. Launching installer...")
+                        };
+                        self.show_toast(msg, false);
+                        let _ = UpdateService::launch_installer(&path);
+                        self.update_status = UpdateStatus::Downloaded {
+                            version,
+                            path,
+                            sha256_verified,
+                        };
+                    }
+                    Err(e) => {
+                        self.update_status = UpdateStatus::Error(e.clone());
+                        self.show_toast(format!("Update download failed: {e}"), true);
+                    }
+                },
             }
         }
     }
@@ -1182,6 +1391,168 @@ impl MoodleDesktopApp {
                     ctx_c.request_repaint();
                 });
             }
+            CoursesAction::LoadQuizOverview(quiz_id) => {
+                let uid = self.active_account.as_ref().map(|a| a.user_id).unwrap_or(0);
+                self.workspace.quiz_overviews.insert(
+                    quiz_id,
+                    QuizOverviewData {
+                        loading: true,
+                        ..Default::default()
+                    },
+                );
+                let tx = self.tx.clone();
+                let ctx_c = ctx.clone();
+                self.rt.spawn(async move {
+                    let (access_res, attempts_res) = tokio::join!(
+                        client.get_quiz_access_info(quiz_id),
+                        client.get_quiz_user_attempts(quiz_id, uid),
+                    );
+                    let _ = tx.send(AppEvent::QuizOverviewLoaded {
+                        quiz_id,
+                        access_info: access_res.map_err(|e| e.to_string()),
+                        attempts: attempts_res.map_err(|e| e.to_string()),
+                    });
+                    ctx_c.request_repaint();
+                });
+            }
+            CoursesAction::StartOrResumeQuiz {
+                quiz,
+                web_url,
+                existing_attempt,
+                password,
+            } => {
+                let tx = self.tx.clone();
+                let ctx_c = ctx.clone();
+                self.show_toast("Opening quiz...", false);
+                self.rt.spawn(async move {
+                    let res = async {
+                        let attempt = match existing_attempt {
+                            Some(att) => att,
+                            None => client
+                                .start_quiz_attempt(quiz.id, password.as_deref())
+                                .await?,
+                        };
+                        let page = attempt.currentpage.max(0);
+                        client.get_quiz_attempt_data(attempt.id, page).await
+                    }
+                    .await
+                    .map_err(|e| e.to_string());
+                    let _ = tx.send(AppEvent::QuizSessionOpened {
+                        quiz,
+                        web_url,
+                        result: res,
+                    });
+                    ctx_c.request_repaint();
+                });
+            }
+            CoursesAction::OpenQuizReview {
+                quiz_name,
+                web_url,
+                attempt_id,
+            } => {
+                let tx = self.tx.clone();
+                let ctx_c = ctx.clone();
+                self.rt.spawn(async move {
+                    let res = client
+                        .get_quiz_attempt_review(attempt_id)
+                        .await
+                        .map_err(|e| e.to_string());
+                    let _ = tx.send(AppEvent::QuizReviewLoaded {
+                        quiz_name,
+                        web_url,
+                        result: res,
+                    });
+                    ctx_c.request_repaint();
+                });
+            }
+            CoursesAction::QuizRunner(q_act) => match q_act {
+                QuizRunnerAction::Close => {
+                    self.courses_state.active_quiz = None;
+                }
+                QuizRunnerAction::SaveAndGoToPage {
+                    attempt_id,
+                    data,
+                    target_page,
+                } => {
+                    if let Some(session) = &mut self.courses_state.active_quiz {
+                        session.busy = true;
+                        session.error = None;
+                    }
+                    let tx = self.tx.clone();
+                    let ctx_c = ctx.clone();
+                    self.rt.spawn(async move {
+                        let res = async {
+                            client.process_quiz_attempt(attempt_id, &data, false).await?;
+                            client.get_quiz_attempt_data(attempt_id, target_page).await
+                        }
+                        .await
+                        .map_err(|e| e.to_string());
+                        let _ = tx.send(AppEvent::QuizPageLoaded {
+                            result: res,
+                            saved_only: false,
+                        });
+                        ctx_c.request_repaint();
+                    });
+                }
+                QuizRunnerAction::SaveCurrentPage {
+                    attempt_id,
+                    data,
+                    current_page,
+                } => {
+                    if let Some(session) = &mut self.courses_state.active_quiz {
+                        session.busy = true;
+                        session.error = None;
+                    }
+                    let tx = self.tx.clone();
+                    let ctx_c = ctx.clone();
+                    self.rt.spawn(async move {
+                        let res = async {
+                            client.process_quiz_attempt(attempt_id, &data, false).await?;
+                            client.get_quiz_attempt_data(attempt_id, current_page).await
+                        }
+                        .await
+                        .map_err(|e| e.to_string());
+                        let _ = tx.send(AppEvent::QuizPageLoaded {
+                            result: res,
+                            saved_only: true,
+                        });
+                        ctx_c.request_repaint();
+                    });
+                }
+                QuizRunnerAction::SubmitAndFinish {
+                    attempt_id,
+                    quiz_id,
+                    data,
+                } => {
+                    let (quiz_name, web_url) = self
+                        .courses_state
+                        .active_quiz
+                        .as_ref()
+                        .map(|s| (s.quiz.name.clone(), s.web_url.clone()))
+                        .unwrap_or_default();
+                    if let Some(session) = &mut self.courses_state.active_quiz {
+                        session.busy = true;
+                        session.error = None;
+                    }
+                    let tx = self.tx.clone();
+                    let ctx_c = ctx.clone();
+                    self.rt.spawn(async move {
+                        let res = client
+                            .process_quiz_attempt(attempt_id, &data, true)
+                            .await
+                            .map(|r| r.state)
+                            .map_err(|e| e.to_string());
+                        let _ = tx.send(AppEvent::QuizAttemptFinished {
+                            quiz_id,
+                            attempt_id,
+                            quiz_name,
+                            web_url,
+                            result: res,
+                        });
+                        ctx_c.request_repaint();
+                    });
+                }
+            },
         }
     }
 }
@@ -1215,6 +1586,58 @@ impl eframe::App for MoodleDesktopApp {
         }
 
         let pal = apply_moodle_theme(ctx, self.settings.dark_mode);
+
+        // Non-intrusive top update notification strip when a newer GitHub release is available
+        if !self.update_banner_dismissed {
+            if let UpdateStatus::Available(release) = self.update_status.clone() {
+                let mut download_clicked = false;
+                let mut dismiss_clicked = false;
+                egui::TopBottomPanel::top("update_available_bar")
+                    .frame(
+                        egui::Frame::NONE
+                            .fill(pal.orange_soft)
+                            .stroke(egui::Stroke::new(1.0_f32, MOODLE_ORANGE))
+                            .inner_margin(egui::Margin::symmetric(16, 6)),
+                    )
+                    .show(ctx, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(format!(
+                                    "Moodle Desktop v{} is available!",
+                                    release.version
+                                ))
+                                .size(12.5)
+                                .strong()
+                                .color(pal.text_primary),
+                            );
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if ui.small_button("Dismiss").clicked() {
+                                        dismiss_clicked = true;
+                                    }
+                                    if !release.html_url.is_empty()
+                                        && ui.small_button("Release Notes").clicked()
+                                    {
+                                        let _ = open::that(&release.html_url);
+                                    }
+                                    if release.installer_asset.is_some()
+                                        && ui.small_button("Download & Install").clicked()
+                                    {
+                                        download_clicked = true;
+                                    }
+                                },
+                            );
+                        });
+                    });
+                if dismiss_clicked {
+                    self.update_banner_dismissed = true;
+                }
+                if download_clicked {
+                    self.download_update(release, ctx);
+                }
+            }
+        }
 
         if let Some(toast) = &self.toast {
             egui::TopBottomPanel::bottom("toast_bar")
@@ -1355,6 +1778,7 @@ impl eframe::App for MoodleDesktopApp {
                                 &self.workspace.course_grades,
                                 &self.workspace.course_pages,
                                 &self.workspace.course_quizzes,
+                                &self.workspace.quiz_overviews,
                                 &self.workspace.activity_details,
                                 &self.workspace.timeline_events,
                                 self.loading_course,
@@ -1565,10 +1989,50 @@ impl eframe::App for MoodleDesktopApp {
                                     &self.saved_accounts,
                                     &mut self.settings,
                                     os_toasts_ok,
+                                    &self.update_status,
                                 ) {
                                     match act {
                                         MoreAction::SaveSettings => {
                                             let _ = self.storage.save_settings(&self.settings);
+                                        }
+                                        MoreAction::ToggleAutostart(enable) => {
+                                            match AutostartManager::set_enabled(enable) {
+                                                Ok(()) => {
+                                                    self.settings.start_on_login = enable;
+                                                    let _ =
+                                                        self.storage.save_settings(&self.settings);
+                                                    self.show_toast(
+                                                        if enable {
+                                                            "Autostart on login enabled."
+                                                        } else {
+                                                            "Autostart on login disabled."
+                                                        },
+                                                        false,
+                                                    );
+                                                }
+                                                Err(e) => {
+                                                    self.settings.start_on_login =
+                                                        AutostartManager::is_enabled();
+                                                    self.show_toast(
+                                                        format!("Autostart update failed: {e}"),
+                                                        true,
+                                                    );
+                                                }
+                                            }
+                                        }
+                                        MoreAction::CheckForUpdates => {
+                                            self.check_for_updates(ctx, true);
+                                        }
+                                        MoreAction::DownloadUpdate(rel) => {
+                                            self.download_update(rel, ctx);
+                                        }
+                                        MoreAction::LaunchDownloadedUpdate(path) => {
+                                            if let Err(e) = UpdateService::launch_installer(&path) {
+                                                self.show_toast(
+                                                    format!("Could not launch installer: {e}"),
+                                                    true,
+                                                );
+                                            }
                                         }
                                         MoreAction::SendTestNotification => {
                                             let test_target = self

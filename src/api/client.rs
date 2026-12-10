@@ -525,6 +525,103 @@ impl MoodleClient {
         Ok(resp.quizzes)
     }
 
+    pub async fn get_quiz_access_info(&self, quiz_id: i64) -> Result<QuizAccessInfo> {
+        self.call(
+            "mod_quiz_get_quiz_access_information",
+            &[("quizid", quiz_id.to_string())],
+        )
+        .await
+    }
+
+    pub async fn get_quiz_user_attempts(
+        &self,
+        quiz_id: i64,
+        user_id: i64,
+    ) -> Result<Vec<QuizAttempt>> {
+        let resp: QuizAttemptsResponse = self
+            .call(
+                "mod_quiz_get_user_attempts",
+                &[
+                    ("quizid", quiz_id.to_string()),
+                    ("userid", user_id.to_string()),
+                    ("status", "all".to_string()),
+                    ("includepreviews", "1".to_string()),
+                ],
+            )
+            .await?;
+        Ok(resp.attempts)
+    }
+
+    pub async fn start_quiz_attempt(
+        &self,
+        quiz_id: i64,
+        password: Option<&str>,
+    ) -> Result<QuizAttempt> {
+        let mut params: Vec<(&str, String)> = vec![("quizid", quiz_id.to_string())];
+        if let Some(pwd) = password {
+            if !pwd.trim().is_empty() {
+                params.push(("preflightdata[0][name]", "quizpassword".to_string()));
+                params.push(("preflightdata[0][value]", pwd.to_string()));
+            }
+        }
+        let resp: QuizStartAttemptResponse = self.call("mod_quiz_start_attempt", &params).await?;
+        Ok(resp.attempt)
+    }
+
+    pub async fn get_quiz_attempt_data(
+        &self,
+        attempt_id: i64,
+        page: i64,
+    ) -> Result<QuizAttemptDataResponse> {
+        self.call(
+            "mod_quiz_get_attempt_data",
+            &[
+                ("attemptid", attempt_id.to_string()),
+                ("page", page.to_string()),
+            ],
+        )
+        .await
+    }
+
+    pub async fn process_quiz_attempt(
+        &self,
+        attempt_id: i64,
+        data: &[(String, String)],
+        finish_attempt: bool,
+    ) -> Result<QuizProcessAttemptResponse> {
+        let mut owned_keys: Vec<(String, String)> = vec![
+            ("attemptid".to_string(), attempt_id.to_string()),
+            (
+                "finishattempt".to_string(),
+                if finish_attempt { "1" } else { "0" }.to_string(),
+            ),
+            ("timeup".to_string(), "0".to_string()),
+        ];
+        for (idx, (name, value)) in data.iter().enumerate() {
+            owned_keys.push((format!("data[{idx}][name]"), name.clone()));
+            owned_keys.push((format!("data[{idx}][value]"), value.clone()));
+        }
+        let params: Vec<(&str, String)> = owned_keys
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.clone()))
+            .collect();
+        self.call("mod_quiz_process_attempt", &params).await
+    }
+
+    pub async fn get_quiz_attempt_review(
+        &self,
+        attempt_id: i64,
+    ) -> Result<QuizAttemptReviewResponse> {
+        self.call(
+            "mod_quiz_get_attempt_review",
+            &[
+                ("attemptid", attempt_id.to_string()),
+                ("page", "-1".to_string()),
+            ],
+        )
+        .await
+    }
+
     /// Calls `tool_mobile_get_content` (the official Moodle Mobile plugin rendering API)
     /// to fetch views for plugins like `mod_attendance`, `mod_choice`, `mod_questionnaire`, etc.
     pub async fn get_mobile_plugin_content(

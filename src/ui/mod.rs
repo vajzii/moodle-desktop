@@ -5,5 +5,6 @@ pub mod icons;
 pub mod messages_view;
 pub mod more_view;
 pub mod notifications_view;
+pub mod quiz_view;
 pub mod site_selector;
 pub mod theme;
