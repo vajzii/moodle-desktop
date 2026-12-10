@@ -3,13 +3,20 @@
 #   1. A native .app bundle with multi-resolution AppIcon.icns
 #   2. A native Apple .pkg installer (All Users / Current User / Custom Location)
 #   3. A drag-and-drop .dmg disk image
+#
+# Optional signing & notarization environment variables:
+#   APPLE_SIGNING_IDENTITY    - "Developer ID Application: Name (TEAMID)"
+#   APPLE_INSTALLER_IDENTITY  - "Developer ID Installer: Name (TEAMID)"
+#   APPLE_ID                  - Apple ID email for notarytool
+#   APPLE_APP_PASSWORD        - App-specific password for notarytool
+#   APPLE_TEAM_ID             - 10-character Apple Developer Team ID
 
 set -euo pipefail
 
-VERSION="${1:-0.2.0}"
-BINARY_PATH="${2:-target/aarch64-apple-darwin/release/moodle-desktop}"
+VERSION="${1:-1.0.0}"
+BINARY_PATH="${2:-target/release/moodle-desktop}"
 OUT_DIR="${3:-dist}"
-ARCH_LABEL="${4:-arm64}"
+ARCH_LABEL="${4:-universal}"
 
 APP_NAME="Moodle Desktop"
 BUNDLE_ID="org.moodledesktop.app"
@@ -73,10 +80,18 @@ cat > "${APP_DIR}/Contents/Info.plist" <<EOF
 </plist>
 EOF
 
-# Ad-hoc codesign so macOS Gatekeeper / notifications handle the bundle cleanly
-codesign --force --deep --sign - "${APP_DIR}" || true
+# 4. Sign .app bundle (Developer ID when configured, ad-hoc fallback otherwise)
+if [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then
+    echo "Signing ${APP_NAME}.app with Developer ID Application..."
+    codesign --force --deep --options runtime --timestamp \
+        --sign "${APPLE_SIGNING_IDENTITY}" "${APP_DIR}"
+    codesign --verify --deep --strict --verbose=2 "${APP_DIR}"
+else
+    echo "APPLE_SIGNING_IDENTITY not set — applying ad-hoc signature."
+    codesign --force --deep --sign - "${APP_DIR}" || true
+fi
 
-# 4. Build native .pkg installer supporting All Users / Current User / Custom Location
+# 5. Build native .pkg installer supporting All Users / Current User / Custom Location
 PKG_ROOT="${STAGE_DIR}/pkgroot"
 mkdir -p "${PKG_ROOT}/Applications"
 cp -R "${APP_DIR}" "${PKG_ROOT}/Applications/"
@@ -90,23 +105,53 @@ pkgbuild \
 
 sed "s/__VERSION__/${VERSION}/g" installer/macos/distribution.xml > "${STAGE_DIR}/distribution.xml"
 
-productbuild \
-    --distribution "${STAGE_DIR}/distribution.xml" \
-    --package-path "${STAGE_DIR}" \
-    --resources "." \
-    "${OUT_DIR}/moodle-desktop-macos-${ARCH_LABEL}-installer.pkg"
+PKG_OUT="${OUT_DIR}/moodle-desktop-macos-${ARCH_LABEL}-installer.pkg"
+if [ -n "${APPLE_INSTALLER_IDENTITY:-}" ]; then
+    echo "Building & signing installer .pkg..."
+    productbuild \
+        --distribution "${STAGE_DIR}/distribution.xml" \
+        --package-path "${STAGE_DIR}" \
+        --resources "." \
+        --sign "${APPLE_INSTALLER_IDENTITY}" \
+        "${PKG_OUT}"
+else
+    productbuild \
+        --distribution "${STAGE_DIR}/distribution.xml" \
+        --package-path "${STAGE_DIR}" \
+        --resources "." \
+        "${PKG_OUT}"
+fi
 
-# 5. Build drag-and-drop .dmg image
+# 6. Build drag-and-drop .dmg image
 DMG_SRC="${STAGE_DIR}/dmgroot"
 mkdir -p "${DMG_SRC}"
 cp -R "${APP_DIR}" "${DMG_SRC}/"
 ln -s /Applications "${DMG_SRC}/Applications"
 
+DMG_OUT="${OUT_DIR}/moodle-desktop-macos-${ARCH_LABEL}.dmg"
 hdiutil create \
     -volname "${APP_NAME}" \
     -srcfolder "${DMG_SRC}" \
     -ov \
     -format UDZO \
-    "${OUT_DIR}/moodle-desktop-macos-${ARCH_LABEL}.dmg"
+    "${DMG_OUT}"
+
+if [ -n "${APPLE_SIGNING_IDENTITY:-}" ]; then
+    codesign --force --timestamp --sign "${APPLE_SIGNING_IDENTITY}" "${DMG_OUT}"
+fi
+
+# 7. Optional Apple Notarization + Stapling when Apple credentials are provided
+if [ -n "${APPLE_ID:-}" ] && [ -n "${APPLE_APP_PASSWORD:-}" ] && [ -n "${APPLE_TEAM_ID:-}" ]; then
+    echo "Submitting .pkg and .dmg for Apple notarization..."
+    for artifact in "${PKG_OUT}" "${DMG_OUT}"; do
+        xcrun notarytool submit "${artifact}" \
+            --apple-id "${APPLE_ID}" \
+            --password "${APPLE_APP_PASSWORD}" \
+            --team-id "${APPLE_TEAM_ID}" \
+            --wait
+        xcrun stapler staple "${artifact}"
+    done
+    echo "Notarization and stapling complete."
+fi
 
 echo "Built macOS .pkg and .dmg in ${OUT_DIR}"

@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   build-windows:
-    name: Build Windows (Setup + Portable)
+    name: Build Windows x64 (Setup + Portable)
     runs-on: windows-latest
     steps:
       - name: Checkout repository
@@ -32,15 +32,48 @@ jobs:
       - name: Build release binary
         run: cargo build --release --target x86_64-pc-windows-msvc
 
-      - name: Package Portable EXE & Inno Setup Installer
+      - name: Smoke test Windows binary
         shell: pwsh
         run: |
-          $version = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME.TrimStart("v") } else { "0.2.0" }
+          $p = Start-Process -FilePath "target\x86_64-pc-windows-msvc\release\moodle-desktop.exe" -ArgumentList "--version" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "moodle-desktop.exe --version exited with $($p.ExitCode)" }
+
+      - name: Package Portable EXE, Inno Setup Installer & Optional Authenticode Signing
+        shell: pwsh
+        env:
+          WINDOWS_CERT_PFX_BASE64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
+          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+        run: |
+          $version = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME.TrimStart("v") } else { "1.0.0" }
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Copy-Item "target\x86_64-pc-windows-msvc\release\moodle-desktop.exe" "dist\moodle-desktop-windows-x64-portable.exe"
+          $binPath = "target\x86_64-pc-windows-msvc\release\moodle-desktop.exe"
+
+          $signExe = $null
+          $pfxPath = "$env:RUNNER_TEMP\codesign.pfx"
+          if ($env:WINDOWS_CERT_PFX_BASE64 -and $env:WINDOWS_CERT_PASSWORD) {
+            [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:WINDOWS_CERT_PFX_BASE64))
+            $signExe = (Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" -ErrorAction SilentlyContinue | Select-Object -Last 1).FullName
+            if ($signExe) {
+              Write-Host "Signing release binary with Authenticode..."
+              & $signExe sign /f $pfxPath /p $env:WINDOWS_CERT_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 $binPath
+              if ($LASTEXITCODE -ne 0) { throw "signtool failed on binary" }
+            }
+          } else {
+            Write-Host "WINDOWS_CERT_PFX_BASE64 not configured — building unsigned Windows artifacts."
+          }
+
+          Copy-Item $binPath "dist\moodle-desktop-windows-x64-portable.exe"
           $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) { $iscc = "iscc" }
-          & $iscc "/DAppVersion=$version" "/DBinaryPath=..\..\target\x86_64-pc-windows-msvc\release\moodle-desktop.exe" "installer\windows\moodle-desktop.iss"
+          & $iscc "/DAppVersion=$version" "/DBinaryPath=..\..\$binPath" "installer\windows\moodle-desktop.iss"
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed" }
+
+          if ($signExe -and (Test-Path $pfxPath)) {
+            Write-Host "Signing Windows setup installer with Authenticode..."
+            & $signExe sign /f $pfxPath /p $env:WINDOWS_CERT_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 "dist\moodle-desktop-windows-x64-setup.exe"
+            if ($LASTEXITCODE -ne 0) { throw "signtool failed on installer" }
+            Remove-Item -Force $pfxPath -ErrorAction SilentlyContinue
+          }
           Get-ChildItem dist
 
       - name: Upload Windows artifacts
@@ -50,16 +83,16 @@ jobs:
           path: dist/*
 
   build-macos:
-    name: Build macOS (PKG + DMG)
+    name: Build macOS Universal (Apple Silicon + Intel)
     runs-on: macos-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install Rust toolchain
+      - name: Install Rust toolchains (arm64 + x86_64)
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-apple-darwin
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
 
       - name: Cache Cargo registry & build
         uses: Swatinem/rust-cache@v2
@@ -67,15 +100,55 @@ jobs:
       - name: Run unit tests
         run: cargo test --target aarch64-apple-darwin
 
-      - name: Build release binary
-        run: cargo build --release --target aarch64-apple-darwin
+      - name: Build Apple Silicon & Intel release binaries
+        run: |
+          cargo build --release --target aarch64-apple-darwin
+          cargo build --release --target x86_64-apple-darwin
+          mkdir -p target/universal-apple-darwin/release
+          lipo -create \
+            target/aarch64-apple-darwin/release/moodle-desktop \
+            target/x86_64-apple-darwin/release/moodle-desktop \
+            -output target/universal-apple-darwin/release/moodle-desktop
+          lipo -info target/universal-apple-darwin/release/moodle-desktop
+          target/universal-apple-darwin/release/moodle-desktop --version
 
-      - name: Package macOS .app, .pkg & .dmg
+      - name: Import Apple Developer ID certificate (optional)
+        if: env.APPLE_CERTIFICATE_BASE64 != ''
+        env:
+          APPLE_CERTIFICATE_BASE64: ${{ secrets.APPLE_CERTIFICATE_BASE64 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+        run: |
+          KEYCHAIN_PATH="${RUNNER_TEMP}/app-signing.keychain-db"
+          KEYCHAIN_PASS="$(uuidgen)"
+          echo "${APPLE_CERTIFICATE_BASE64}" | base64 --decode > "${RUNNER_TEMP}/certificate.p12"
+          security create-keychain -p "${KEYCHAIN_PASS}" "${KEYCHAIN_PATH}"
+          security set-keychain-settings -lut 21600 "${KEYCHAIN_PATH}"
+          security unlock-keychain -p "${KEYCHAIN_PASS}" "${KEYCHAIN_PATH}"
+          security import "${RUNNER_TEMP}/certificate.p12" -P "${APPLE_CERTIFICATE_PASSWORD}" -A -t cert -f pkcs12 -k "${KEYCHAIN_PATH}"
+          security list-keychain -d user -s "${KEYCHAIN_PATH}"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "${KEYCHAIN_PASS}" "${KEYCHAIN_PATH}"
+          rm -f "${RUNNER_TEMP}/certificate.p12"
+
+      - name: Package macOS Universal .app, .pkg & .dmg
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_INSTALLER_IDENTITY: ${{ secrets.APPLE_INSTALLER_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
-          if [ "${GITHUB_REF_TYPE}" != "tag" ]; then VERSION="0.2.0"; fi
-          bash installer/macos/package.sh "${VERSION}" "target/aarch64-apple-darwin/release/moodle-desktop" "dist" "arm64"
+          if [ "${GITHUB_REF_TYPE}" != "tag" ]; then VERSION="1.0.0"; fi
+          bash installer/macos/package.sh "${VERSION}" "target/universal-apple-darwin/release/moodle-desktop" "dist" "universal"
           ls -lh dist
+
+      - name: Verify macOS .pkg & .dmg integrity
+        run: |
+          hdiutil verify dist/moodle-desktop-macos-universal.dmg
+          TMP_EXPAND="$(mktemp -d)"
+          pkgutil --expand dist/moodle-desktop-macos-universal-installer.pkg "${TMP_EXPAND}/pkg"
+          test -f "${TMP_EXPAND}/pkg/Distribution"
+          rm -rf "${TMP_EXPAND}"
 
       - name: Upload macOS artifacts
         uses: actions/upload-artifact@v4
@@ -84,8 +157,18 @@ jobs:
           path: dist/*
 
   build-linux:
-    name: Build Linux (DEB + Cross-Distro Installer)
-    runs-on: ubuntu-latest
+    name: Build Linux ${{ matrix.arch_label }} (DEB + Installer)
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            arch_label: x64
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            arch_label: arm64
+    runs-on: ${{ matrix.runner }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -93,37 +176,52 @@ jobs:
       - name: Install Linux desktop dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgtk-3-dev libayatana-appindicator3-dev libxdo-dev libssl-dev pkg-config
+          sudo apt-get install -y libgtk-3-dev libayatana-appindicator3-dev libxdo-dev libssl-dev pkg-config desktop-file-utils
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: x86_64-unknown-linux-gnu
+          targets: ${{ matrix.target }}
 
       - name: Cache Cargo registry & build
         uses: Swatinem/rust-cache@v2
+        with:
+          key: linux-${{ matrix.arch_label }}
 
       - name: Run unit tests
-        run: cargo test --target x86_64-unknown-linux-gnu
+        run: cargo test --target ${{ matrix.target }}
 
       - name: Build release binary
-        run: cargo build --release --target x86_64-unknown-linux-gnu
+        run: cargo build --release --target ${{ matrix.target }}
 
       - name: Package Linux .deb & Cross-Distro Installer
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
-          if [ "${GITHUB_REF_TYPE}" != "tag" ]; then VERSION="0.2.0"; fi
-          bash installer/linux/package.sh "${VERSION}" "target/x86_64-unknown-linux-gnu/release/moodle-desktop" "dist"
+          if [ "${GITHUB_REF_TYPE}" != "tag" ]; then VERSION="1.0.0"; fi
+          bash installer/linux/package.sh "${VERSION}" "target/${{ matrix.target }}/release/moodle-desktop" "dist" "${{ matrix.arch_label }}"
           ls -lh dist
+
+      - name: Smoke test Linux .deb & interactive installer end-to-end
+        run: |
+          dpkg-deb --info "dist/moodle-desktop-linux-${{ matrix.arch_label }}.deb"
+          dpkg-deb --contents "dist/moodle-desktop-linux-${{ matrix.arch_label }}.deb"
+          SMOKE_DIR="$(mktemp -d)"
+          tar -xzf "dist/moodle-desktop-linux-${{ matrix.arch_label }}-installer.tar.gz" -C "${SMOKE_DIR}"
+          INST_DIR="${SMOKE_DIR}/moodle-desktop-linux-${{ matrix.arch_label }}-installer"
+          bash "${INST_DIR}/install.sh" --user --prefix "${SMOKE_DIR}/prefix" --autostart
+          "${SMOKE_DIR}/prefix/bin/moodle-desktop" --version
+          desktop-file-validate "${HOME}/.local/share/applications/moodle-desktop.desktop"
+          bash "${INST_DIR}/install.sh" --uninstall --user --prefix "${SMOKE_DIR}/prefix"
+          rm -rf "${SMOKE_DIR}"
 
       - name: Upload Linux artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: linux-installers
+          name: linux-installers-${{ matrix.arch_label }}
           path: dist/*
 
   release:
-    name: Publish GitHub Release
+    name: Publish GitHub Release + SHA-256 Checksums
     needs: [build-windows, build-macos, build-linux]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
@@ -133,6 +231,12 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        run: |
+          cd dist
+          sha256sum moodle-desktop-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
@@ -146,6 +250,9 @@ jobs:
             | Platform | Installer (Recommended) | Alternative |
             | --- | --- | --- |
             | **Windows (x64)** | `moodle-desktop-windows-x64-setup.exe` *(All Users / Current User, custom folder, optional Start with Windows)* | `moodle-desktop-windows-x64-portable.exe` |
-            | **macOS (Apple Silicon)** | `moodle-desktop-macos-arm64-installer.pkg` *(All Users `/Applications`, Current User `~/Applications`, or custom location)* | `moodle-desktop-macos-arm64.dmg` |
+            | **macOS (Universal — Apple Silicon + Intel)** | `moodle-desktop-macos-universal-installer.pkg` *(All Users `/Applications`, Current User `~/Applications`, or custom location)* | `moodle-desktop-macos-universal.dmg` |
             | **Linux (x64)** | `moodle-desktop-linux-x64.deb` *(Debian / Ubuntu)* | `moodle-desktop-linux-x64-installer.tar.gz` *(Interactive `install.sh` — All Users / Current User, custom folder, autostart)* |
+            | **Linux (ARM64)** | `moodle-desktop-linux-arm64.deb` *(Debian / Ubuntu ARM64)* | `moodle-desktop-linux-arm64-installer.tar.gz` *(Interactive `install.sh`)* |
+
+            All release assets include SHA-256 checksums in `SHA256SUMS.txt`, automatically verified by the built-in auto-updater.
           files: dist/*

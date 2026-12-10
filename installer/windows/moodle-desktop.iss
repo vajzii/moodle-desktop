@@ -7,7 +7,7 @@
 ;   - Optional Desktop shortcut & "Start with Windows (minimized to tray)"
 
 #ifndef AppVersion
-  #define AppVersion "0.2.0"
+  #define AppVersion "1.0.0"
 #endif
 
 #ifndef BinaryPath
