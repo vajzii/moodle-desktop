@@ -31,15 +31,20 @@ A fast, lightweight (~7 MB release binary), 100% pure-Rust desktop client for Mo
 
 ---
 
-## Platform Support
+## Platform Support & Installers
 
-| Platform | Codebase Support | Tested Status | Notes |
+Every GitHub Release ships native installers with the Moodle app icon, custom installation directory selection, and All Users / Current User install modes:
+
+| Platform | Recommended Setup | Alternative | Capabilities |
 | --- | --- | --- | --- |
-| **Windows 10 / 11 (x64)** | Supported | Verified & Tested | Native WinRT toasts (per-user AUMID), Schannel TLS, system tray, ~7.4 MB standalone `.exe` |
-| **macOS (Apple Silicon / Intel)** | Cross-platform | CI Built | Uses `Security.framework` TLS, native macOS notifications, `NSOpenPanel`, and menu bar tray |
-| **Linux (x64)** | Cross-platform | CI Built | Requires GTK3, AppIndicator3, and OpenSSL dev libraries (see Build section) |
+| **Windows 10 / 11 (x64)** | `moodle-desktop-windows-x64-setup.exe` (Inno Setup) | `moodle-desktop-windows-x64-portable.exe` | All Users (`Program Files`) or Current User (`%LOCALAPPDATA%\Programs`), custom folder, Start Menu AUMID shortcut, optional **Start with Windows (minimized)**, clean uninstaller |
+| **macOS (Apple Silicon)** | `moodle-desktop-macos-arm64-installer.pkg` | `moodle-desktop-macos-arm64.dmg` | Native `.app` bundle with retina `AppIcon.icns`; All Users (`/Applications`), Current User (`~/Applications`), or custom location |
+| **Linux (x64)** | `moodle-desktop-linux-x64.deb` | `moodle-desktop-linux-x64-installer.tar.gz` (`./install.sh`) | Desktop entry + 512px hicolor icon; interactive `install.sh` supports All Users / Current User, custom `--prefix`, `--autostart`, and `--uninstall` |
 
-> **Note:** Local development and runtime verification were performed on **Windows 11**. macOS and Linux builds are cross-platform by design and compiled via GitHub Actions in [`.github/workflows/release.yml`](.github/workflows/release.yml) — feedback or PRs from macOS/Linux users are welcome!
+> **Note:** Local runtime verification was performed on **Windows 11**. macOS and Linux installers are cross-platform and built automatically via GitHub Actions in [`.github/workflows/release.yml`](.github/workflows/release.yml).
+
+### Command-Line Flags
+- `--minimized` / `-m`: Starts hidden directly in the system tray (used automatically by the optional Start-on-Login task).
 
 ---
 
