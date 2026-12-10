@@ -1,0 +1,93 @@
+name: CI & Multi-Platform Release
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            bin_name: moodle-desktop.exe
+            artifact: moodle-desktop-windows-x64.exe
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            bin_name: moodle-desktop
+            artifact: moodle-desktop-macos-arm64
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            bin_name: moodle-desktop
+            artifact: moodle-desktop-linux-x64
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux desktop dependencies
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-dev libayatana-appindicator3-dev libxdo-dev libssl-dev pkg-config
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache Cargo registry & build
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run unit tests
+        run: cargo test --target ${{ matrix.target }}
+
+      - name: Build release binary
+        run: cargo build --release --target ${{ matrix.target }}
+
+      - name: Prepare release asset
+        shell: bash
+        run: |
+          mkdir -p dist
+          cp "target/${{ matrix.target }}/release/${{ matrix.bin_name }}" "dist/${{ matrix.artifact }}"
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: dist/${{ matrix.artifact }}
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          body: |
+            > **Disclaimer:** Unofficial community-built pure-Rust desktop client for Moodle. Not affiliated with or endorsed by Moodle Pty Ltd (Moodle HQ).
+
+            ### Downloads
+            - **Windows (x64):** `moodle-desktop-windows-x64.exe` (standalone executable, no installer needed)
+            - **macOS (Apple Silicon):** `moodle-desktop-macos-arm64`
+            - **Linux (x64):** `moodle-desktop-linux-x64`
+          files: dist/*
