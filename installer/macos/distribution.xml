@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<installer-gui-script minSpecVersion="2">
+    <title>Moodle Desktop (Unofficial)</title>
+    <organization>org.moodledesktop</organization>
+    <!-- Allow All Users (/Applications), Current User (~/Applications), or Custom Location -->
+    <domains enable_anywhere="true" enable_currentUserHome="true" enable_localSystem="true"/>
+    <options customize="never" require-scripts="false" hostArchitectures="arm64,x86_64"/>
+    <license file="../../LICENSE" mime-type="text/plain"/>
+    <choices-outline>
+        <line choice="default">
+            <line choice="org.moodledesktop.app"/>
+        </line>
+    </choices-outline>
+    <choice id="default"/>
+    <choice id="org.moodledesktop.app" visible="false">
+        <pkg-ref id="org.moodledesktop.app"/>
+    </choice>
+    <pkg-ref id="org.moodledesktop.app" version="__VERSION__" onConclusion="none">MoodleDesktopComponent.pkg</pkg-ref>
+</installer-gui-script>

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Moodle Desktop
+GenericName=Moodle Client
+Comment=Unofficial pure-Rust desktop client for Moodle
+Exec=__EXEC_PATH__
+Icon=moodle-desktop
+Terminal=false
+Categories=Education;Network;
+StartupNotify=true
+StartupWMClass=moodle-desktop
