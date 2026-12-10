@@ -1,4 +1,4 @@
-name: CI & Multi-Platform Release
+name: CI & Multi-Platform Installers
 
 on:
   push:
@@ -11,32 +11,86 @@ permissions:
   contents: write
 
 jobs:
-  build:
-    name: Build (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: windows-latest
-            target: x86_64-pc-windows-msvc
-            bin_name: moodle-desktop.exe
-            artifact: moodle-desktop-windows-x64.exe
-          - os: macos-latest
-            target: aarch64-apple-darwin
-            bin_name: moodle-desktop
-            artifact: moodle-desktop-macos-arm64
-          - os: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
-            bin_name: moodle-desktop
-            artifact: moodle-desktop-linux-x64
+  build-windows:
+    name: Build Windows (Setup + Portable)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Cargo registry & build
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run unit tests
+        run: cargo test --target x86_64-pc-windows-msvc
+
+      - name: Build release binary
+        run: cargo build --release --target x86_64-pc-windows-msvc
+
+      - name: Package Portable EXE & Inno Setup Installer
+        shell: pwsh
+        run: |
+          $version = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME.TrimStart("v") } else { "0.2.0" }
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item "target\x86_64-pc-windows-msvc\release\moodle-desktop.exe" "dist\moodle-desktop-windows-x64-portable.exe"
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { $iscc = "iscc" }
+          & $iscc "/DAppVersion=$version" "/DBinaryPath=..\..\target\x86_64-pc-windows-msvc\release\moodle-desktop.exe" "installer\windows\moodle-desktop.iss"
+          Get-ChildItem dist
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-installers
+          path: dist/*
+
+  build-macos:
+    name: Build macOS (PKG + DMG)
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+
+      - name: Cache Cargo registry & build
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run unit tests
+        run: cargo test --target aarch64-apple-darwin
+
+      - name: Build release binary
+        run: cargo build --release --target aarch64-apple-darwin
+
+      - name: Package macOS .app, .pkg & .dmg
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          if [ "${GITHUB_REF_TYPE}" != "tag" ]; then VERSION="0.2.0"; fi
+          bash installer/macos/package.sh "${VERSION}" "target/aarch64-apple-darwin/release/moodle-desktop" "dist" "arm64"
+          ls -lh dist
+
+      - name: Upload macOS artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-installers
+          path: dist/*
+
+  build-linux:
+    name: Build Linux (DEB + Cross-Distro Installer)
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Install Linux desktop dependencies
-        if: matrix.os == 'ubuntu-latest'
         run: |
           sudo apt-get update
           sudo apt-get install -y libgtk-3-dev libayatana-appindicator3-dev libxdo-dev libssl-dev pkg-config
@@ -44,36 +98,37 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: x86_64-unknown-linux-gnu
 
       - name: Cache Cargo registry & build
         uses: Swatinem/rust-cache@v2
 
       - name: Run unit tests
-        run: cargo test --target ${{ matrix.target }}
+        run: cargo test --target x86_64-unknown-linux-gnu
 
       - name: Build release binary
-        run: cargo build --release --target ${{ matrix.target }}
+        run: cargo build --release --target x86_64-unknown-linux-gnu
 
-      - name: Prepare release asset
-        shell: bash
+      - name: Package Linux .deb & Cross-Distro Installer
         run: |
-          mkdir -p dist
-          cp "target/${{ matrix.target }}/release/${{ matrix.bin_name }}" "dist/${{ matrix.artifact }}"
+          VERSION="${GITHUB_REF_NAME#v}"
+          if [ "${GITHUB_REF_TYPE}" != "tag" ]; then VERSION="0.2.0"; fi
+          bash installer/linux/package.sh "${VERSION}" "target/x86_64-unknown-linux-gnu/release/moodle-desktop" "dist"
+          ls -lh dist
 
-      - name: Upload build artifact
+      - name: Upload Linux artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.artifact }}
-          path: dist/${{ matrix.artifact }}
+          name: linux-installers
+          path: dist/*
 
   release:
     name: Publish GitHub Release
-    needs: build
+    needs: [build-windows, build-macos, build-linux]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
-      - name: Download all artifacts
+      - name: Download all platform installers
         uses: actions/download-artifact@v4
         with:
           path: dist
@@ -84,10 +139,13 @@ jobs:
         with:
           generate_release_notes: true
           body: |
-            > **Disclaimer:** Unofficial community-built pure-Rust desktop client for Moodle. Not affiliated with or endorsed by Moodle Pty Ltd (Moodle HQ).
+            > **Disclaimer:** Unofficial, community-built pure-Rust desktop client for Moodle. Not affiliated with or endorsed by Moodle Pty Ltd (Moodle HQ).
 
-            ### Downloads
-            - **Windows (x64):** `moodle-desktop-windows-x64.exe` (standalone executable, no installer needed)
-            - **macOS (Apple Silicon):** `moodle-desktop-macos-arm64`
-            - **Linux (x64):** `moodle-desktop-linux-x64`
+            ### Installers & Downloads
+
+            | Platform | Installer (Recommended) | Alternative |
+            | --- | --- | --- |
+            | **Windows (x64)** | `moodle-desktop-windows-x64-setup.exe` *(All Users / Current User, custom folder, optional Start with Windows)* | `moodle-desktop-windows-x64-portable.exe` |
+            | **macOS (Apple Silicon)** | `moodle-desktop-macos-arm64-installer.pkg` *(All Users `/Applications`, Current User `~/Applications`, or custom location)* | `moodle-desktop-macos-arm64.dmg` |
+            | **Linux (x64)** | `moodle-desktop-linux-x64.deb` *(Debian / Ubuntu)* | `moodle-desktop-linux-x64-installer.tar.gz` *(Interactive `install.sh` — All Users / Current User, custom folder, autostart)* |
           files: dist/*
