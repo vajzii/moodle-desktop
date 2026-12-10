@@ -1,0 +1,21 @@
+# Rust build outputs
+/target/
+**/*.rs.bk
+*.pdb
+
+# Local user data, databases, and caches
+*.redb
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+.moodle-desktop/
+MoodleDownloads/
+
+# OS & editor artifacts
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+*.swp
+*.swo

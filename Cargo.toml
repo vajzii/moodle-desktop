@@ -1,0 +1,48 @@
+[package]
+name = "moodle-desktop"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Unofficial pure-Rust desktop client for Moodle modeled after the Moodle Mobile app"
+keywords = ["moodle", "lms", "desktop", "egui", "rust"]
+categories = ["gui"]
+
+[dependencies]
+# Pure-Rust GPU GUI
+eframe = { version = "0.31", default-features = true }
+egui = "0.31"
+
+# Async runtime & HTTP client (native OS TLS + multipart uploads)
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "native-tls", "multipart"] }
+
+# Serialization, URLs & timestamps
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = { version = "0.4", features = ["serde"] }
+url = "2"
+urlencoding = "2"
+uuid = { version = "1", features = ["v4"] }
+
+# Pure-Rust ACID embedded storage
+redb = "2"
+directories = "6"
+
+# OS integration: native toast notifications, system tray & file picker
+notify-rust = "4"
+tray-icon = "0.19"
+rfd = "0.15"
+
+# Image decoding (JPEG icon -> RGBA/PNG), HTML parsing & diagnostics
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+open = "5"
+anyhow = "1"
+scraper = "0.22"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
