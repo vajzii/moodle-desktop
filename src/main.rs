@@ -16,6 +16,24 @@ use crate::app::MoodleDesktopApp;
 use crate::core::tray::generate_moodle_icon_rgba;
 
 fn main() -> eframe::Result<()> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|a| a == "--version" || a == "-V") {
+        println!("Moodle Desktop {} (unofficial)", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        println!(
+            "Moodle Desktop {} (Unofficial pure-Rust desktop client for Moodle)\n\n\
+             Usage: moodle-desktop [OPTIONS]\n\n\
+             Options:\n  \
+               -m, --minimized   Start hidden in the system tray\n  \
+               -V, --version     Print version and exit\n  \
+               -h, --help        Print this help message and exit",
+            env!("CARGO_PKG_VERSION")
+        );
+        return Ok(());
+    }
+
     tracing_subscriber::fmt()
         .with_env_filter(
             EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
@@ -29,7 +47,7 @@ fn main() -> eframe::Result<()> {
             .expect("Failed to start Tokio runtime"),
     );
 
-    let start_minimized = std::env::args().any(|a| a == "--minimized" || a == "-m");
+    let start_minimized = args.iter().any(|a| a == "--minimized" || a == "-m");
 
     let icon_size = 64u32;
     let icon = egui::IconData {

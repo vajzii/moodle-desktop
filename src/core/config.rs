@@ -29,6 +29,10 @@ pub struct RecentSite {
     pub last_used_at: i64,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 /// User-configurable application preferences.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppSettings {
@@ -39,6 +43,10 @@ pub struct AppSettings {
     pub poll_interval_secs: u64,
     pub close_to_tray: bool,
     pub download_dir: String,
+    #[serde(default = "default_true")]
+    pub auto_check_updates: bool,
+    #[serde(default)]
+    pub start_on_login: bool,
 }
 
 impl Default for AppSettings {
@@ -57,6 +65,8 @@ impl Default for AppSettings {
             poll_interval_secs: 45,
             close_to_tray: true,
             download_dir,
+            auto_check_updates: true,
+            start_on_login: false,
         }
     }
 }

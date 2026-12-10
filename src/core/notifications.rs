@@ -21,6 +21,9 @@ use crate::core::tray::write_icon_png;
 #[cfg(target_os = "windows")]
 const WINDOWS_APP_ID: &str = "MoodleDesktop.App";
 
+#[cfg(target_os = "macos")]
+const MACOS_BUNDLE_ID: &str = "org.moodledesktop.app";
+
 /// Destination opened inside Moodle Desktop when the user clicks an OS toast notification.
 #[derive(Debug, Clone)]
 pub enum NotificationTarget {
@@ -42,13 +45,15 @@ pub struct NotificationService {
     aumid_registered: bool,
     #[cfg(target_os = "windows")]
     os_enabled_cache: Mutex<(Instant, bool)>,
+    #[cfg(all(unix, not(target_os = "macos")))]
+    linux_icon_path: Option<PathBuf>,
     tx: Sender<AppEvent>,
     ctx: egui::Context,
 }
 
 impl NotificationService {
-    /// Creates the service, writes the embedded Moodle icon PNG for the AUMID corner icon,
-    /// and registers the per-user Windows AppUserModelID.
+    /// Creates the service, writes the embedded Moodle icon PNG, and registers the OS notification
+    /// identity (Windows AppUserModelID / macOS bundle identifier / Linux desktop icon path).
     pub fn new(data_dir: &Path, tx: Sender<AppEvent>, ctx: egui::Context) -> Self {
         let png_path = data_dir.join("moodle-toast-icon.png");
         let icon_path: Option<PathBuf> = match write_icon_png(&png_path, 128) {
@@ -64,14 +69,20 @@ impl NotificationService {
         #[cfg(target_os = "windows")]
         let os_enabled = is_windows_toasts_enabled();
 
-        #[cfg(not(target_os = "windows"))]
-        let _ = icon_path;
+        #[cfg(target_os = "macos")]
+        {
+            let _ = icon_path;
+            // Bind macOS notifications to our .app bundle when installed; ignore error in bare dev binaries.
+            let _ = notify_rust::set_application(MACOS_BUNDLE_ID);
+        }
 
         Self {
             #[cfg(target_os = "windows")]
             aumid_registered,
             #[cfg(target_os = "windows")]
             os_enabled_cache: Mutex::new((Instant::now(), os_enabled)),
+            #[cfg(all(unix, not(target_os = "macos")))]
+            linux_icon_path: icon_path,
             tx,
             ctx,
         }
@@ -107,6 +118,8 @@ impl NotificationService {
 
         #[cfg(target_os = "windows")]
         let use_custom_aumid = self.aumid_registered;
+        #[cfg(all(unix, not(target_os = "macos")))]
+        let linux_icon = self.linux_icon_path.clone();
 
         std::thread::spawn(move || {
             #[cfg(target_os = "windows")]
@@ -120,17 +133,46 @@ impl NotificationService {
                 }
             }
 
-            #[cfg(not(target_os = "windows"))]
+            #[cfg(all(unix, not(target_os = "macos")))]
+            {
+                let icon_str = linux_icon
+                    .as_deref()
+                    .and_then(|p| p.to_str())
+                    .unwrap_or("moodle-desktop");
+                match Notification::new()
+                    .appname("Moodle Desktop")
+                    .summary(&clean_title)
+                    .body(&clean_body)
+                    .icon(icon_str)
+                    .action("default", "Open")
+                    .timeout(notify_rust::Timeout::Milliseconds(6000))
+                    .show()
+                {
+                    Ok(handle) => {
+                        info!("Dispatched Linux desktop notification: {}", clean_title);
+                        handle.wait_for_action(|action| {
+                            if action == "default" {
+                                let _ = tx.send(AppEvent::NotificationActivated(target.clone()));
+                                ctx.request_repaint();
+                            }
+                        });
+                    }
+                    Err(e) => warn!("Failed to dispatch Linux notification: {}", e),
+                }
+            }
+
+            #[cfg(target_os = "macos")]
             {
                 let _ = (target, tx, ctx);
                 match Notification::new()
                     .appname("Moodle Desktop")
                     .summary(&clean_title)
                     .body(&clean_body)
+                    .sound_name("Ping")
                     .show()
                 {
-                    Ok(_) => info!("Dispatched OS notification: {}", clean_title),
-                    Err(e) => warn!("Failed to dispatch OS notification: {}", e),
+                    Ok(_) => info!("Dispatched macOS notification: {}", clean_title),
+                    Err(e) => warn!("Failed to dispatch macOS notification: {}", e),
                 }
             }
         });
@@ -161,6 +203,8 @@ impl NotificationService {
 
         #[cfg(target_os = "windows")]
         let use_custom_aumid = self.aumid_registered;
+        #[cfg(all(unix, not(target_os = "macos")))]
+        let linux_icon = self.linux_icon_path.clone();
 
         let (done_tx, done_rx) = std::sync::mpsc::channel::<Result<(), String>>();
         std::thread::spawn(move || {
@@ -176,13 +220,43 @@ impl NotificationService {
                     }
                 }
             }
-            #[cfg(not(target_os = "windows"))]
+            #[cfg(all(unix, not(target_os = "macos")))]
+            {
+                let icon_str = linux_icon
+                    .as_deref()
+                    .and_then(|p| p.to_str())
+                    .unwrap_or("moodle-desktop");
+                match Notification::new()
+                    .appname("Moodle Desktop")
+                    .summary(&title)
+                    .body(&body)
+                    .icon(icon_str)
+                    .action("default", "Open")
+                    .timeout(notify_rust::Timeout::Milliseconds(6000))
+                    .show()
+                {
+                    Ok(handle) => {
+                        let _ = done_tx.send(Ok(()));
+                        handle.wait_for_action(|action| {
+                            if action == "default" {
+                                let _ = tx.send(AppEvent::NotificationActivated(target.clone()));
+                                ctx.request_repaint();
+                            }
+                        });
+                    }
+                    Err(e) => {
+                        let _ = done_tx.send(Err(e.to_string()));
+                    }
+                }
+            }
+            #[cfg(target_os = "macos")]
             {
                 let _ = (target, tx, ctx);
                 let res = Notification::new()
                     .appname("Moodle Desktop")
                     .summary(&title)
                     .body(&body)
+                    .sound_name("Ping")
                     .show()
                     .map(|_| ())
                     .map_err(|e| e.to_string());
@@ -522,10 +596,36 @@ fn truncate(s: &str, max_chars: usize) -> String {
     }
 }
 
-#[cfg(all(test, target_os = "windows"))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    fn test_resolve_course_id_from_contexturl() {
+        let notif = PopupNotification {
+            id: 1,
+            subject: "New grade".into(),
+            shortenedsubject: None,
+            text: "".into(),
+            fullmessage: "".into(),
+            fullmessagehtml: "".into(),
+            smallmessage: "".into(),
+            component: "mod_assign".into(),
+            eventtype: "assign_notification".into(),
+            contexturl: Some("https://moodle.example.edu/course/view.php?id=77".into()),
+            contexturlname: None,
+            timecreated: 0,
+            timecreatedpretty: None,
+            read: false,
+            userfromfullname: None,
+        };
+        assert_eq!(
+            resolve_course_id_for_notification(&notif, &[], &HashMap::new()),
+            Some(77)
+        );
+    }
+
+    #[cfg(target_os = "windows")]
     #[test]
     fn test_windows_winrt_toast_dispatch() {
         let res = show_windows_toast(
