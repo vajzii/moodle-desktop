@@ -1,0 +1,163 @@
+//! System tray controller and embedded Moodle brand icon decoder.
+
+use std::path::Path;
+
+use anyhow::Result;
+use image::imageops::FilterType;
+use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
+use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
+
+pub const MOODLE_ICON_BYTES: &[u8] = include_bytes!("../../assets/moodle-icon.jpg");
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrayAction {
+    ShowWindow,
+    CheckNow,
+    Quit,
+}
+
+/// Manages the native OS system tray icon, tooltip, and context menu actions.
+pub struct SystemTrayController {
+    tray: TrayIcon,
+    open_id: MenuId,
+    check_id: MenuId,
+    quit_id: MenuId,
+    status_item: MenuItem,
+}
+
+impl SystemTrayController {
+    pub fn new() -> Result<Self> {
+        let menu = Menu::new();
+        let status_item = MenuItem::new("Moodle Desktop", false, None);
+        let open_item = MenuItem::new("Open Moodle Desktop", true, None);
+        let check_item = MenuItem::new("Check Notifications Now", true, None);
+        let quit_item = MenuItem::new("Quit Moodle Desktop", true, None);
+
+        let open_id = open_item.id().clone();
+        let check_id = check_item.id().clone();
+        let quit_id = quit_item.id().clone();
+
+        menu.append(&status_item)?;
+        menu.append(&PredefinedMenuItem::separator())?;
+        menu.append(&open_item)?;
+        menu.append(&check_item)?;
+        menu.append(&PredefinedMenuItem::separator())?;
+        menu.append(&quit_item)?;
+
+        let rgba = generate_moodle_icon_rgba(32);
+        let icon = Icon::from_rgba(rgba, 32, 32)?;
+        let tray = TrayIconBuilder::new()
+            .with_menu(Box::new(menu))
+            .with_tooltip("Moodle Desktop")
+            .with_icon(icon)
+            .build()?;
+
+        Ok(Self {
+            tray,
+            open_id,
+            check_id,
+            quit_id,
+            status_item,
+        })
+    }
+
+    pub fn update_status(&self, site_name: Option<&str>, unread_total: i64) {
+        let text = match site_name {
+            Some(site) if unread_total > 0 => format!("{site} · {unread_total} unread"),
+            Some(site) => format!("{site} · Up to date"),
+            None => "Moodle Desktop · Not signed in".to_string(),
+        };
+        self.status_item.set_text(text.clone());
+        let _ = self.tray.set_tooltip(Some(text));
+    }
+
+    /// Non-blocking drain of tray click and context menu events.
+    pub fn poll_actions(&self) -> Vec<TrayAction> {
+        let mut actions = Vec::new();
+
+        while let Ok(event) = MenuEvent::receiver().try_recv() {
+            if event.id == self.open_id {
+                actions.push(TrayAction::ShowWindow);
+            } else if event.id == self.check_id {
+                actions.push(TrayAction::CheckNow);
+            } else if event.id == self.quit_id {
+                actions.push(TrayAction::Quit);
+            }
+        }
+
+        while let Ok(event) = TrayIconEvent::receiver().try_recv() {
+            match event {
+                TrayIconEvent::Click {
+                    button: MouseButton::Left,
+                    button_state: MouseButtonState::Up,
+                    ..
+                }
+                | TrayIconEvent::DoubleClick {
+                    button: MouseButton::Left,
+                    ..
+                } => actions.push(TrayAction::ShowWindow),
+                _ => {}
+            }
+        }
+
+        actions
+    }
+}
+
+/// Decodes the embedded Moodle icon, resizes via Lanczos3, and applies anti-aliased rounded corners.
+pub fn generate_moodle_icon_rgba(size: u32) -> Vec<u8> {
+    if let Ok(img) = image::load_from_memory(MOODLE_ICON_BYTES) {
+        let mut rgba = img
+            .resize_exact(size, size, FilterType::Lanczos3)
+            .to_rgba8()
+            .into_raw();
+        apply_rounded_corners(&mut rgba, size, size as f32 * 0.20);
+        return rgba;
+    }
+
+    let mut rgba = vec![0u8; (size * size * 4) as usize];
+    for px in rgba.chunks_exact_mut(4) {
+        px[0] = 249;
+        px[1] = 128;
+        px[2] = 18;
+        px[3] = 255;
+    }
+    apply_rounded_corners(&mut rgba, size, size as f32 * 0.20);
+    rgba
+}
+
+/// Saves the rounded Moodle icon as a PNG file (used by Windows Toast Notifications).
+pub fn write_icon_png(path: &Path, size: u32) -> Result<()> {
+    let rgba = generate_moodle_icon_rgba(size);
+    let img = image::RgbaImage::from_raw(size, size, rgba)
+        .ok_or_else(|| anyhow::anyhow!("Invalid RGBA buffer"))?;
+    img.save(path)?;
+    Ok(())
+}
+
+/// Loads the embedded Moodle icon as an `egui::ColorImage` for in-app brand rendering.
+pub fn load_moodle_logo_color_image(size: u32) -> egui::ColorImage {
+    let rgba = generate_moodle_icon_rgba(size);
+    egui::ColorImage::from_rgba_unmultiplied([size as usize, size as usize], &rgba)
+}
+
+fn apply_rounded_corners(rgba: &mut [u8], size: u32, radius: f32) {
+    let s = size as f32;
+    for y in 0..size {
+        for x in 0..size {
+            let fx = x as f32 + 0.5;
+            let fy = y as f32 + 0.5;
+            let qx = (fx - s * 0.5).abs() - (s * 0.5 - radius);
+            let qy = (fy - s * 0.5).abs() - (s * 0.5 - radius);
+            let dist = qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - radius;
+
+            let idx = ((y * size + x) * 4) as usize;
+            if dist > 0.5 {
+                rgba[idx + 3] = 0;
+            } else if dist > -0.5 {
+                let alpha = (0.5 - dist).clamp(0.0, 1.0);
+                rgba[idx + 3] = (rgba[idx + 3] as f32 * alpha) as u8;
+            }
+        }
+    }
+}

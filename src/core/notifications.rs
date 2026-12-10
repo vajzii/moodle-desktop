@@ -1,0 +1,538 @@
+//! Native OS desktop notification service with Windows AUMID registration,
+//! off-STA thread dispatch, and click-to-navigate activation callbacks.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::Sender;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use chrono::Utc;
+use notify_rust::Notification;
+use tracing::{info, warn};
+
+use crate::api::{CalendarEvent, Conversation, Course, CourseSection, PopupNotification};
+use crate::app::events::AppEvent;
+use crate::core::config::AppSettings;
+use crate::core::html::{decode_moodle_text, html_to_plain_text};
+use crate::core::storage::StorageRepository;
+use crate::core::tray::write_icon_png;
+
+#[cfg(target_os = "windows")]
+const WINDOWS_APP_ID: &str = "MoodleDesktop.App";
+
+/// Destination opened inside Moodle Desktop when the user clicks an OS toast notification.
+#[derive(Debug, Clone)]
+pub enum NotificationTarget {
+    Home,
+    Course {
+        course_id: i64,
+        open_assignments: bool,
+    },
+    Conversation(i64),
+    NotificationsTab {
+        notification_id: i64,
+        course_id: Option<i64>,
+    },
+}
+
+/// Encapsulates OS notification registration, dispatch, click activation, and deduplication.
+pub struct NotificationService {
+    #[cfg(target_os = "windows")]
+    aumid_registered: bool,
+    #[cfg(target_os = "windows")]
+    os_enabled_cache: Mutex<(Instant, bool)>,
+    tx: Sender<AppEvent>,
+    ctx: egui::Context,
+}
+
+impl NotificationService {
+    /// Creates the service, writes the embedded Moodle icon PNG for the AUMID corner icon,
+    /// and registers the per-user Windows AppUserModelID.
+    pub fn new(data_dir: &Path, tx: Sender<AppEvent>, ctx: egui::Context) -> Self {
+        let png_path = data_dir.join("moodle-toast-icon.png");
+        let icon_path: Option<PathBuf> = match write_icon_png(&png_path, 128) {
+            Ok(()) => Some(png_path),
+            Err(e) => {
+                warn!("Could not write toast icon PNG: {e}");
+                None
+            }
+        };
+
+        #[cfg(target_os = "windows")]
+        let aumid_registered = register_windows_aumid(icon_path.as_deref());
+        #[cfg(target_os = "windows")]
+        let os_enabled = is_windows_toasts_enabled();
+
+        #[cfg(not(target_os = "windows"))]
+        let _ = icon_path;
+
+        Self {
+            #[cfg(target_os = "windows")]
+            aumid_registered,
+            #[cfg(target_os = "windows")]
+            os_enabled_cache: Mutex::new((Instant::now(), os_enabled)),
+            tx,
+            ctx,
+        }
+    }
+
+    /// Returns `false` on Windows if global OS Toast Notifications are disabled in Windows Settings.
+    /// Cached for 3 seconds so UI repaints never spawn registry queries per frame.
+    pub fn os_notifications_enabled(&self) -> bool {
+        #[cfg(target_os = "windows")]
+        {
+            if let Ok(mut guard) = self.os_enabled_cache.lock() {
+                if guard.0.elapsed() >= Duration::from_secs(3) {
+                    guard.1 = is_windows_toasts_enabled();
+                    guard.0 = Instant::now();
+                }
+                return guard.1;
+            }
+            is_windows_toasts_enabled()
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            true
+        }
+    }
+
+    /// Dispatches a native OS notification on a dedicated worker thread and listens
+    /// for click activation to bring the window forward and open `target`.
+    pub fn send(&self, title: &str, body: &str, target: NotificationTarget) {
+        let clean_title = truncate(title.trim(), 100);
+        let clean_body = truncate(body.trim(), 240);
+        let tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+
+        #[cfg(target_os = "windows")]
+        let use_custom_aumid = self.aumid_registered;
+
+        std::thread::spawn(move || {
+            #[cfg(target_os = "windows")]
+            {
+                match show_windows_toast(&clean_title, &clean_body, use_custom_aumid) {
+                    Ok(handle) => {
+                        info!("Dispatched OS notification: {}", clean_title);
+                        listen_windows_activation(handle, target, tx, ctx);
+                    }
+                    Err(e) => warn!("Failed to dispatch OS notification: {}", e),
+                }
+            }
+
+            #[cfg(not(target_os = "windows"))]
+            {
+                let _ = (target, tx, ctx);
+                match Notification::new()
+                    .appname("Moodle Desktop")
+                    .summary(&clean_title)
+                    .body(&clean_body)
+                    .show()
+                {
+                    Ok(_) => info!("Dispatched OS notification: {}", clean_title),
+                    Err(e) => warn!("Failed to dispatch OS notification: {}", e),
+                }
+            }
+        });
+    }
+
+    /// Fires a test notification and verifies WinRT dispatch before returning.
+    /// Clicking the test toast brings the app forward (or opens the first course if available).
+    pub fn send_test(&self, site_name: &str, target: NotificationTarget) -> Result<(), String> {
+        #[cfg(target_os = "windows")]
+        {
+            let enabled = is_windows_toasts_enabled();
+            if let Ok(mut guard) = self.os_enabled_cache.lock() {
+                *guard = (Instant::now(), enabled);
+            }
+            if !enabled {
+                return Err(
+                    "Windows notifications are turned OFF in Windows Settings. Click \"Open Settings\" and turn Notifications ON."
+                        .to_string(),
+                );
+            }
+        }
+
+        let title = format!("Moodle Desktop · {site_name}");
+        let body = "Notifications are active. Click a notification to jump straight into its course."
+            .to_string();
+        let tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+
+        #[cfg(target_os = "windows")]
+        let use_custom_aumid = self.aumid_registered;
+
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<Result<(), String>>();
+        std::thread::spawn(move || {
+            #[cfg(target_os = "windows")]
+            {
+                match show_windows_toast(&title, &body, use_custom_aumid) {
+                    Ok(handle) => {
+                        let _ = done_tx.send(Ok(()));
+                        listen_windows_activation(handle, target, tx, ctx);
+                    }
+                    Err(e) => {
+                        let _ = done_tx.send(Err(e));
+                    }
+                }
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                let _ = (target, tx, ctx);
+                let res = Notification::new()
+                    .appname("Moodle Desktop")
+                    .summary(&title)
+                    .body(&body)
+                    .show()
+                    .map(|_| ())
+                    .map_err(|e| e.to_string());
+                let _ = done_tx.send(res);
+            }
+        });
+
+        done_rx
+            .recv_timeout(Duration::from_secs(5))
+            .map_err(|_| "Timed out dispatching OS notification".to_string())?
+    }
+
+    /// Processes polled Moodle alerts, messages, and upcoming deadlines, firing native OS toasts
+    /// only for unseen items and routing clicks straight into the relevant course or chat.
+    #[allow(clippy::too_many_arguments)]
+    pub fn dispatch_unseen_alerts(
+        &self,
+        storage: &StorageRepository,
+        account_id: &str,
+        site_name: &str,
+        current_user_id: i64,
+        settings: &AppSettings,
+        courses: &[Course],
+        course_sections: &HashMap<i64, Vec<CourseSection>>,
+        notifications: &[PopupNotification],
+        conversations: &[Conversation],
+        upcoming_events: &[CalendarEvent],
+        suppress_initial_flood: bool,
+    ) {
+        if settings.notifications_enabled {
+            let mut fired = 0usize;
+            for n in notifications {
+                if n.read {
+                    continue;
+                }
+                let key = format!("notif:{}", n.id);
+                if storage.has_seen_alert(account_id, &key) {
+                    continue;
+                }
+                let _ = storage.mark_alert_seen(account_id, &key);
+
+                if !suppress_initial_flood && fired < 3 {
+                    let title = if !n.subject.trim().is_empty() {
+                        format!("{site_name} · {}", decode_moodle_text(&n.subject))
+                    } else {
+                        format!("{site_name} · New Notification")
+                    };
+                    let body = if !n.smallmessage.trim().is_empty() {
+                        html_to_plain_text(&n.smallmessage)
+                    } else {
+                        html_to_plain_text(&n.text)
+                    };
+                    let course_id = resolve_course_id_for_notification(n, courses, course_sections);
+                    let target = match course_id {
+                        Some(cid) => NotificationTarget::Course {
+                            course_id: cid,
+                            open_assignments: n.component == "mod_assign"
+                                || n.contexturl
+                                    .as_deref()
+                                    .map(|u| u.contains("/mod/assign/"))
+                                    .unwrap_or(false),
+                        },
+                        None => NotificationTarget::NotificationsTab {
+                            notification_id: n.id,
+                            course_id: None,
+                        },
+                    };
+                    self.send(&title, &body, target);
+                    fired += 1;
+                }
+            }
+        }
+
+        if settings.message_notifications_enabled {
+            let mut fired = 0usize;
+            for conv in conversations {
+                if conv.isread && conv.unreadcount == 0 {
+                    continue;
+                }
+                let latest_msg = conv.messages.first();
+                let msg_id = latest_msg.map(|m| m.id).unwrap_or(conv.unreadcount);
+                let key = format!("msg:{}:{}", conv.id, msg_id);
+                if storage.has_seen_alert(account_id, &key) {
+                    continue;
+                }
+                let _ = storage.mark_alert_seen(account_id, &key);
+
+                if !suppress_initial_flood && fired < 3 {
+                    let sender = conv.display_name(current_user_id);
+                    let preview = latest_msg
+                        .map(|m| html_to_plain_text(&m.text))
+                        .unwrap_or_else(|| format!("{} unread message(s)", conv.unreadcount.max(1)));
+                    self.send(
+                        &format!("Message from {sender}"),
+                        &preview,
+                        NotificationTarget::Conversation(conv.id),
+                    );
+                    fired += 1;
+                }
+            }
+        }
+
+        if settings.deadline_reminders_enabled {
+            let now = Utc::now().timestamp();
+            let mut fired = 0usize;
+            for ev in upcoming_events {
+                let due = if ev.timesort > 0 { ev.timesort } else { ev.timestart };
+                let remaining = due - now;
+                if remaining <= 0 {
+                    continue;
+                }
+
+                let bucket = if remaining <= 3600 {
+                    Some(("1h", "Due in under 1 hour"))
+                } else if remaining <= 86400 {
+                    Some(("24h", "Due within 24 hours"))
+                } else {
+                    None
+                };
+
+                if let Some((tag, label)) = bucket {
+                    let key = format!("deadline:{}:{}", ev.id, tag);
+                    if storage.has_seen_alert(account_id, &key) {
+                        continue;
+                    }
+                    let _ = storage.mark_alert_seen(account_id, &key);
+
+                    if !suppress_initial_flood && fired < 2 {
+                        let course_name = ev
+                            .course
+                            .as_ref()
+                            .map(|c| decode_moodle_text(&c.fullname))
+                            .unwrap_or_else(|| site_name.to_string());
+                        let target = match &ev.course {
+                            Some(c) => NotificationTarget::Course {
+                                course_id: c.id,
+                                open_assignments: ev.modulename.as_deref() == Some("assign"),
+                            },
+                            None => NotificationTarget::Home,
+                        };
+                        self.send(
+                            &format!("{label}: {}", decode_moodle_text(&ev.name)),
+                            &course_name,
+                            target,
+                        );
+                        fired += 1;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Attempts to map a Moodle popup notification to its enrolled course ID
+/// via `contexturl` (`/course/view.php?id=...`, `/mod/.../view.php?id=...`) or course title match.
+pub fn resolve_course_id_for_notification(
+    notif: &PopupNotification,
+    courses: &[Course],
+    course_sections: &HashMap<i64, Vec<CourseSection>>,
+) -> Option<i64> {
+    if let Some(url_str) = &notif.contexturl {
+        if let Ok(parsed) = url::Url::parse(url_str) {
+            let id_param = parsed
+                .query_pairs()
+                .find(|(k, _)| k == "id" || k == "course" || k == "courseid")
+                .and_then(|(_, v)| v.parse::<i64>().ok());
+
+            if parsed.path().contains("/course/view.php") {
+                if let Some(cid) = id_param {
+                    return Some(cid);
+                }
+            }
+
+            if let Some(cmid) = id_param {
+                for (cid, secs) in course_sections {
+                    if secs
+                        .iter()
+                        .any(|s| s.modules.iter().any(|m| m.id == cmid || m.instance == cmid))
+                    {
+                        return Some(*cid);
+                    }
+                }
+            }
+        }
+    }
+
+    // Fallback: match course fullname or shortname inside subject / message / contexturlname
+    let haystack = format!(
+        "{} {} {} {}",
+        decode_moodle_text(&notif.subject),
+        decode_moodle_text(&notif.smallmessage),
+        decode_moodle_text(&notif.text),
+        notif
+            .contexturlname
+            .as_deref()
+            .map(decode_moodle_text)
+            .unwrap_or_default()
+    )
+    .to_lowercase();
+
+    let mut best: Option<(usize, i64)> = None;
+    for c in courses {
+        let title = decode_moodle_text(c.title()).to_lowercase();
+        let short = decode_moodle_text(&c.shortname).to_lowercase();
+        for needle in [&title, &short] {
+            if needle.len() >= 3 && haystack.contains(needle.as_str()) {
+                if best.map(|(len, _)| needle.len() > len).unwrap_or(true) {
+                    best = Some((needle.len(), c.id));
+                }
+            }
+        }
+    }
+    best.map(|(_, id)| id)
+}
+
+#[cfg(target_os = "windows")]
+fn is_windows_toasts_enabled() -> bool {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    let out = std::process::Command::new("reg")
+        .args([
+            "query",
+            r"HKCU\Software\Microsoft\Windows\CurrentVersion\PushNotifications",
+            "/v",
+            "ToastEnabled",
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output();
+
+    let Ok(output) = out else {
+        return true;
+    };
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    !stdout.contains("0x0")
+}
+
+#[cfg(target_os = "windows")]
+fn register_windows_aumid(icon_path: Option<&Path>) -> bool {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    let key = format!(r"HKCU\Software\Classes\AppUserModelId\{WINDOWS_APP_ID}");
+    let ok_name = std::process::Command::new("reg")
+        .args([
+            "add",
+            &key,
+            "/v",
+            "DisplayName",
+            "/t",
+            "REG_SZ",
+            "/d",
+            "Moodle Desktop",
+            "/f",
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+
+    if ok_name {
+        if let Some(icon) = icon_path {
+            let _ = std::process::Command::new("reg")
+                .args([
+                    "add",
+                    &key,
+                    "/v",
+                    "IconUri",
+                    "/t",
+                    "REG_SZ",
+                    "/d",
+                    &icon.to_string_lossy(),
+                    "/f",
+                ])
+                .creation_flags(CREATE_NO_WINDOW)
+                .status();
+        }
+    }
+    ok_name
+}
+
+#[cfg(target_os = "windows")]
+fn show_windows_toast(
+    title: &str,
+    body: &str,
+    use_custom_aumid: bool,
+) -> Result<notify_rust::NotificationHandle, String> {
+    let try_send = |app_id: Option<&str>| -> Result<notify_rust::NotificationHandle, String> {
+        let mut n = Notification::new();
+        // Clean compact toast without an oversized bottom hero image;
+        // the small app icon is supplied by Windows via the registered AUMID IconUri.
+        n.summary(title)
+            .body(body)
+            .sound_name("Default")
+            .timeout(notify_rust::Timeout::Milliseconds(6000));
+        if let Some(id) = app_id {
+            n.app_id(id);
+        }
+        n.show().map_err(|e| e.to_string())
+    };
+
+    if use_custom_aumid {
+        if let Ok(handle) = try_send(Some(WINDOWS_APP_ID)) {
+            return Ok(handle);
+        }
+    }
+
+    try_send(None)
+}
+
+#[cfg(target_os = "windows")]
+fn listen_windows_activation(
+    handle: notify_rust::NotificationHandle,
+    target: NotificationTarget,
+    tx: Sender<AppEvent>,
+    ctx: egui::Context,
+) {
+    use notify_rust::NotificationResponse;
+    let _ = handle.wait_for_response(move |resp: &NotificationResponse| {
+        if matches!(
+            resp,
+            NotificationResponse::Default | NotificationResponse::Action(_)
+        ) {
+            let _ = tx.send(AppEvent::NotificationActivated(target));
+            ctx.request_repaint();
+        }
+    });
+}
+
+fn truncate(s: &str, max_chars: usize) -> String {
+    let mut chars = s.chars();
+    let collected: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{collected}...")
+    } else {
+        collected
+    }
+}
+
+#[cfg(all(test, target_os = "windows"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_windows_winrt_toast_dispatch() {
+        let res = show_windows_toast(
+            "Moodle Desktop Test",
+            "Compact WinRT toast verified.",
+            true,
+        );
+        assert!(res.is_ok(), "WinRT toast call failed: {:?}", res);
+    }
+}
