@@ -29,6 +29,8 @@ fn main() -> eframe::Result<()> {
             .expect("Failed to start Tokio runtime"),
     );
 
+    let start_minimized = std::env::args().any(|a| a == "--minimized" || a == "-m");
+
     let icon_size = 64u32;
     let icon = egui::IconData {
         rgba: generate_moodle_icon_rgba(icon_size),
@@ -41,6 +43,7 @@ fn main() -> eframe::Result<()> {
             .with_title("Moodle Desktop")
             .with_inner_size([1240.0, 780.0])
             .with_min_inner_size([860.0, 580.0])
+            .with_visible(!start_minimized)
             .with_icon(Arc::new(icon)),
         ..Default::default()
     };
