@@ -1,0 +1,458 @@
+use egui::{Align, Color32, CornerRadius, Frame, Layout, Margin, RichText, Slider, Stroke, Ui};
+
+use crate::api::SiteInfo;
+use crate::core::{AppSettings, SavedAccount};
+
+use super::icons::Icon;
+use super::theme::{
+    action_button, avatar_circle, compact_card_frame, initials_from_name, moodle_checkbox,
+    pill_badge, primary_icon_button, secondary_button, secondary_icon_button, styled_text_input,
+    MoodlePalette, MOODLE_GREEN, MOODLE_ORANGE, MOODLE_RED,
+};
+
+pub enum MoreAction {
+    SaveSettings,
+    SendTestNotification,
+    SwitchAccount(String),
+    AddNewEnvironment,
+    OpenDownloadsFolder,
+    ClearCache,
+    SignOut,
+    QuitApp,
+}
+
+pub fn render_more_view(
+    ui: &mut Ui,
+    pal: &MoodlePalette,
+    site_info: &SiteInfo,
+    active_account: &SavedAccount,
+    all_accounts: &[SavedAccount],
+    settings: &mut AppSettings,
+    os_toasts_enabled: bool,
+) -> Option<MoreAction> {
+    let mut action = None;
+    let mut settings_changed = false;
+
+    egui::ScrollArea::vertical().show(ui, |ui| {
+        ui.label(
+            RichText::new("More & Settings")
+                .size(21.0)
+                .strong()
+                .color(pal.text_primary),
+        );
+        ui.add_space(12.0);
+
+        let avail = ui.available_width();
+        if avail >= 820.0 {
+            ui.columns(2, |cols| {
+                // Left column: Profile + Moodle Environments
+                render_profile_card(&mut cols[0], pal, site_info, active_account);
+                cols[0].add_space(12.0);
+                if let Some(a) =
+                    render_accounts_card(&mut cols[0], pal, active_account, all_accounts)
+                {
+                    action = Some(a);
+                }
+
+                // Right column: Notifications & Tray + Appearance & Storage
+                if let Some(a) = render_notifications_card(
+                    &mut cols[1],
+                    pal,
+                    settings,
+                    os_toasts_enabled,
+                    &mut settings_changed,
+                ) {
+                    action = Some(a);
+                }
+                cols[1].add_space(12.0);
+                if let Some(a) =
+                    render_appearance_card(&mut cols[1], pal, settings, &mut settings_changed)
+                {
+                    action = Some(a);
+                }
+            });
+        } else {
+            render_profile_card(ui, pal, site_info, active_account);
+            ui.add_space(10.0);
+            if let Some(a) = render_accounts_card(ui, pal, active_account, all_accounts) {
+                action = Some(a);
+            }
+            ui.add_space(10.0);
+            if let Some(a) =
+                render_notifications_card(ui, pal, settings, os_toasts_enabled, &mut settings_changed)
+            {
+                action = Some(a);
+            }
+            ui.add_space(10.0);
+            if let Some(a) = render_appearance_card(ui, pal, settings, &mut settings_changed) {
+                action = Some(a);
+            }
+        }
+    });
+
+    if settings_changed && action.is_none() {
+        action = Some(MoreAction::SaveSettings);
+    }
+
+    action
+}
+
+fn render_profile_card(
+    ui: &mut Ui,
+    pal: &MoodlePalette,
+    site_info: &SiteInfo,
+    active_account: &SavedAccount,
+) {
+    compact_card_frame(pal).show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.horizontal(|ui| {
+            avatar_circle(
+                ui,
+                &initials_from_name(&active_account.fullname),
+                MOODLE_ORANGE,
+                46.0,
+            );
+            ui.add_space(8.0);
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                ui.label(
+                    RichText::new(&active_account.fullname)
+                        .size(16.0)
+                        .strong()
+                        .color(pal.text_primary),
+                );
+                ui.label(
+                    RichText::new(format!(
+                        "@{} · {}",
+                        active_account.username, active_account.site_name
+                    ))
+                    .size(12.5)
+                    .color(pal.text_secondary),
+                );
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        RichText::new(&active_account.site_url)
+                            .size(11.5)
+                            .color(pal.text_muted),
+                    );
+                    if !site_info.release.is_empty() {
+                        pill_badge(
+                            ui,
+                            &format!("Moodle {}", site_info.release),
+                            Color32::from_rgba_unmultiplied(46, 133, 64, 28),
+                            MOODLE_GREEN,
+                        );
+                    }
+                });
+            });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if secondary_icon_button(ui, pal, Icon::ExternalLink, "Open Site").clicked() {
+                    let _ = open::that(&active_account.site_url);
+                }
+            });
+        });
+    });
+}
+
+fn render_accounts_card(
+    ui: &mut Ui,
+    pal: &MoodlePalette,
+    active_account: &SavedAccount,
+    all_accounts: &[SavedAccount],
+) -> Option<MoreAction> {
+    let mut action = None;
+
+    compact_card_frame(pal).show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("Moodle Environments & Accounts")
+                    .size(14.5)
+                    .strong()
+                    .color(pal.text_primary),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if primary_icon_button(ui, Icon::Plus, "Connect Site").clicked() {
+                    action = Some(MoreAction::AddNewEnvironment);
+                }
+            });
+        });
+        ui.add_space(8.0);
+
+        for acc in all_accounts {
+            let is_curr = acc.id == active_account.id;
+            Frame::NONE
+                .fill(if is_curr {
+                    pal.orange_soft
+                } else {
+                    pal.bg_subtle
+                })
+                .stroke(Stroke::new(
+                    1.0_f32,
+                    if is_curr {
+                        MOODLE_ORANGE
+                    } else {
+                        pal.border_subtle
+                    },
+                ))
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(Margin::symmetric(12, 8))
+                .show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 2.0;
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(&acc.site_name)
+                                        .size(13.0)
+                                        .strong()
+                                        .color(pal.text_primary),
+                                );
+                                if is_curr {
+                                    pill_badge(ui, "ACTIVE", MOODLE_ORANGE, Color32::WHITE);
+                                }
+                            });
+                            ui.label(
+                                RichText::new(format!("{} · {}", acc.fullname, acc.site_url))
+                                    .size(11.5)
+                                    .color(pal.text_muted),
+                            );
+                        });
+                        if !is_curr {
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if ui.add(secondary_button("Switch", pal)).clicked() {
+                                    action = Some(MoreAction::SwitchAccount(acc.id.clone()));
+                                }
+                            });
+                        }
+                    });
+                });
+            ui.add_space(5.0);
+        }
+    });
+
+    action
+}
+
+fn render_notifications_card(
+    ui: &mut Ui,
+    pal: &MoodlePalette,
+    settings: &mut AppSettings,
+    os_toasts_enabled: bool,
+    settings_changed: &mut bool,
+) -> Option<MoreAction> {
+    let mut action = None;
+
+    compact_card_frame(pal).show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("Desktop Notifications & Tray")
+                    .size(14.5)
+                    .strong()
+                    .color(pal.text_primary),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if secondary_icon_button(ui, pal, Icon::Bell, "Send Test Alert").clicked() {
+                    action = Some(MoreAction::SendTestNotification);
+                }
+            });
+        });
+        ui.add_space(8.0);
+
+        if !os_toasts_enabled {
+            Frame::NONE
+                .fill(Color32::from_rgba_unmultiplied(202, 49, 32, 22))
+                .stroke(Stroke::new(1.0_f32, MOODLE_RED))
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(Margin::symmetric(10, 8))
+                .show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 1.0;
+                            ui.label(
+                                RichText::new("Windows notifications are OFF")
+                                    .size(12.0)
+                                    .strong()
+                                    .color(MOODLE_RED),
+                            );
+                            ui.label(
+                                RichText::new(
+                                    "Turn on Notifications in Windows Settings to see OS popups.",
+                                )
+                                .size(11.5)
+                                .color(pal.text_secondary),
+                            );
+                        });
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if secondary_icon_button(
+                                ui,
+                                pal,
+                                Icon::ExternalLink,
+                                "Open Settings",
+                            )
+                            .clicked()
+                            {
+                                let _ = open::that("ms-settings:notifications");
+                            }
+                        });
+                    });
+                });
+            ui.add_space(8.0);
+        }
+
+        if moodle_checkbox(
+            ui,
+            pal,
+            &mut settings.notifications_enabled,
+            "Native OS notifications for new Moodle alerts",
+        ) {
+            *settings_changed = true;
+        }
+        ui.add_space(2.0);
+        if moodle_checkbox(
+            ui,
+            pal,
+            &mut settings.message_notifications_enabled,
+            "Native OS notifications for unread messages",
+        ) {
+            *settings_changed = true;
+        }
+        ui.add_space(2.0);
+        if moodle_checkbox(
+            ui,
+            pal,
+            &mut settings.deadline_reminders_enabled,
+            "Remind 24h and 1h before assignment/quiz deadlines",
+        ) {
+            *settings_changed = true;
+        }
+        ui.add_space(2.0);
+        if moodle_checkbox(
+            ui,
+            pal,
+            &mut settings.close_to_tray,
+            "Keep running in system tray when window is closed",
+        ) {
+            *settings_changed = true;
+        }
+
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("Sync interval:")
+                    .size(12.5)
+                    .color(pal.text_secondary),
+            );
+            if ui
+                .add(Slider::new(&mut settings.poll_interval_secs, 15..=300).suffix("s"))
+                .changed()
+            {
+                *settings_changed = true;
+            }
+        });
+    });
+
+    action
+}
+
+fn render_appearance_card(
+    ui: &mut Ui,
+    pal: &MoodlePalette,
+    settings: &mut AppSettings,
+    settings_changed: &mut bool,
+) -> Option<MoreAction> {
+    let mut action = None;
+
+    compact_card_frame(pal).show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.label(
+            RichText::new("Appearance & Storage")
+                .size(14.5)
+                .strong()
+                .color(pal.text_primary),
+        );
+        ui.add_space(8.0);
+
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Theme:").size(12.5).color(pal.text_secondary));
+            let theme_icon = if settings.dark_mode {
+                Icon::Moon
+            } else {
+                Icon::Sun
+            };
+            let theme_lbl = if settings.dark_mode {
+                "Dark Mode"
+            } else {
+                "Light Mode"
+            };
+            if secondary_icon_button(ui, pal, theme_icon, theme_lbl).clicked() {
+                settings.dark_mode = !settings.dark_mode;
+                *settings_changed = true;
+            }
+        });
+
+        ui.add_space(10.0);
+        ui.label(
+            RichText::new("Downloads folder")
+                .size(12.0)
+                .strong()
+                .color(pal.text_secondary),
+        );
+        ui.add_space(3.0);
+        ui.allocate_ui_with_layout(
+            egui::Vec2::new(ui.available_width(), 30.0),
+            Layout::left_to_right(Align::Center),
+            |ui| {
+                let w = (ui.available_width() - 122.0).max(140.0);
+                if styled_text_input(
+                    ui,
+                    pal,
+                    &mut settings.download_dir,
+                    "Choose downloads path...",
+                    w,
+                )
+                .changed()
+                {
+                    *settings_changed = true;
+                }
+                if secondary_icon_button(ui, pal, Icon::Folder, "Open Folder").clicked() {
+                    action = Some(MoreAction::OpenDownloadsFolder);
+                }
+            },
+        );
+
+        ui.add_space(12.0);
+        ui.separator();
+        ui.add_space(10.0);
+
+        ui.horizontal(|ui| {
+            if secondary_icon_button(ui, pal, Icon::Trash, "Clear Cache").clicked() {
+                action = Some(MoreAction::ClearCache);
+            }
+            if secondary_icon_button(ui, pal, Icon::Logout, "Sign Out").clicked() {
+                action = Some(MoreAction::SignOut);
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if action_button(
+                    ui,
+                    Icon::Power,
+                    "Quit App",
+                    MOODLE_RED,
+                    Color32::from_rgb(178, 38, 24),
+                    Color32::WHITE,
+                    None,
+                    30.0,
+                )
+                .clicked()
+                {
+                    action = Some(MoreAction::QuitApp);
+                }
+            });
+        });
+    });
+
+    action
+}
