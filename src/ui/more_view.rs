@@ -1,18 +1,22 @@
 use egui::{Align, Color32, CornerRadius, Frame, Layout, Margin, RichText, Slider, Stroke, Ui};
 
 use crate::api::SiteInfo;
-use crate::core::{AppSettings, SavedAccount};
+use crate::core::{AppSettings, SavedAccount, UpdateRelease, UpdateStatus, CURRENT_VERSION};
 
 use super::icons::Icon;
 use super::theme::{
-    action_button, avatar_circle, compact_card_frame, initials_from_name, moodle_checkbox,
-    pill_badge, primary_icon_button, secondary_button, secondary_icon_button, styled_text_input,
-    MoodlePalette, MOODLE_GREEN, MOODLE_ORANGE, MOODLE_RED,
+    action_button, avatar_circle, compact_card_frame, format_filesize, initials_from_name,
+    moodle_checkbox, pill_badge, primary_icon_button, secondary_button, secondary_icon_button,
+    styled_text_input, MoodlePalette, MOODLE_BLUE, MOODLE_GREEN, MOODLE_ORANGE, MOODLE_RED,
 };
 
 pub enum MoreAction {
     SaveSettings,
+    ToggleAutostart(bool),
     SendTestNotification,
+    CheckForUpdates,
+    DownloadUpdate(UpdateRelease),
+    LaunchDownloadedUpdate(std::path::PathBuf),
     SwitchAccount(String),
     AddNewEnvironment,
     OpenDownloadsFolder,
@@ -21,6 +25,7 @@ pub enum MoreAction {
     QuitApp,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn render_more_view(
     ui: &mut Ui,
     pal: &MoodlePalette,
@@ -29,6 +34,7 @@ pub fn render_more_view(
     all_accounts: &[SavedAccount],
     settings: &mut AppSettings,
     os_toasts_enabled: bool,
+    update_status: &UpdateStatus,
 ) -> Option<MoreAction> {
     let mut action = None;
     let mut settings_changed = false;
@@ -45,12 +51,22 @@ pub fn render_more_view(
         let avail = ui.available_width();
         if avail >= 820.0 {
             ui.columns(2, |cols| {
-                // Left column: Profile + Moodle Environments
+                // Left column: Profile + Moodle Environments + Software Updates
                 render_profile_card(&mut cols[0], pal, site_info, active_account);
                 cols[0].add_space(12.0);
                 if let Some(a) =
                     render_accounts_card(&mut cols[0], pal, active_account, all_accounts)
                 {
+                    action = Some(a);
+                }
+                cols[0].add_space(12.0);
+                if let Some(a) = render_updates_card(
+                    &mut cols[0],
+                    pal,
+                    settings,
+                    update_status,
+                    &mut settings_changed,
+                ) {
                     action = Some(a);
                 }
 
@@ -80,6 +96,12 @@ pub fn render_more_view(
             ui.add_space(10.0);
             if let Some(a) =
                 render_notifications_card(ui, pal, settings, os_toasts_enabled, &mut settings_changed)
+            {
+                action = Some(a);
+            }
+            ui.add_space(10.0);
+            if let Some(a) =
+                render_updates_card(ui, pal, settings, update_status, &mut settings_changed)
             {
                 action = Some(a);
             }
@@ -338,6 +360,15 @@ fn render_notifications_card(
         ) {
             *settings_changed = true;
         }
+        ui.add_space(2.0);
+        if moodle_checkbox(
+            ui,
+            pal,
+            &mut settings.start_on_login,
+            "Launch automatically on login (minimized to tray)",
+        ) {
+            action = Some(MoreAction::ToggleAutostart(settings.start_on_login));
+        }
 
         ui.add_space(8.0);
         ui.horizontal(|ui| {
@@ -452,6 +483,205 @@ fn render_appearance_card(
                 }
             });
         });
+    });
+
+    action
+}
+
+fn render_updates_card(
+    ui: &mut Ui,
+    pal: &MoodlePalette,
+    settings: &mut AppSettings,
+    update_status: &UpdateStatus,
+    settings_changed: &mut bool,
+) -> Option<MoreAction> {
+    let mut action = None;
+
+    compact_card_frame(pal).show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("Software Updates")
+                    .size(14.5)
+                    .strong()
+                    .color(pal.text_primary),
+            );
+            pill_badge(
+                ui,
+                &format!("v{CURRENT_VERSION}"),
+                pal.bg_subtle,
+                pal.text_secondary,
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let busy = matches!(
+                    update_status,
+                    UpdateStatus::Checking | UpdateStatus::Downloading { .. }
+                );
+                if ui
+                    .add_enabled(!busy, secondary_button("Check Now", pal))
+                    .clicked()
+                {
+                    action = Some(MoreAction::CheckForUpdates);
+                }
+            });
+        });
+        ui.add_space(8.0);
+
+        if moodle_checkbox(
+            ui,
+            pal,
+            &mut settings.auto_check_updates,
+            "Check GitHub Releases automatically on startup",
+        ) {
+            *settings_changed = true;
+        }
+        ui.add_space(6.0);
+
+        match update_status {
+            UpdateStatus::Idle => {
+                ui.label(
+                    RichText::new("Unofficial community build · updates verified via SHA-256")
+                        .size(11.5)
+                        .color(pal.text_muted),
+                );
+            }
+            UpdateStatus::Checking => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(
+                        RichText::new("Checking GitHub Releases...")
+                            .size(12.0)
+                            .color(pal.text_secondary),
+                    );
+                });
+            }
+            UpdateStatus::UpToDate => {
+                pill_badge(
+                    ui,
+                    "You are on the latest version",
+                    Color32::from_rgba_unmultiplied(46, 133, 64, 28),
+                    MOODLE_GREEN,
+                );
+            }
+            UpdateStatus::Available(rel) => {
+                Frame::NONE
+                    .fill(pal.orange_soft)
+                    .stroke(Stroke::new(1.0_f32, MOODLE_ORANGE))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(Margin::symmetric(12, 10))
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(format!("Update available: v{}", rel.version))
+                                    .size(13.0)
+                                    .strong()
+                                    .color(pal.text_primary),
+                            );
+                            if let Some(asset) = &rel.installer_asset {
+                                let sz = format_filesize(asset.size as i64);
+                                if !sz.is_empty() {
+                                    pill_badge(ui, &sz, pal.bg_card, pal.text_secondary);
+                                }
+                            }
+                            if let Some(date) = rel.published_at.split('T').next() {
+                                if !date.is_empty() {
+                                    ui.label(
+                                        RichText::new(date).size(11.0).color(pal.text_muted),
+                                    );
+                                }
+                            }
+                        });
+                        if !rel.body.trim().is_empty() {
+                            ui.add_space(4.0);
+                            let preview: String = rel
+                                .body
+                                .lines()
+                                .filter(|l| !l.trim().is_empty() && !l.trim().starts_with('|'))
+                                .take(3)
+                                .collect::<Vec<_>>()
+                                .join("\n");
+                            if !preview.is_empty() {
+                                ui.label(
+                                    RichText::new(preview)
+                                        .size(11.5)
+                                        .color(pal.text_secondary),
+                                );
+                            }
+                        }
+                        ui.add_space(8.0);
+                        ui.horizontal(|ui| {
+                            if rel.installer_asset.is_some()
+                                && primary_icon_button(ui, Icon::Download, "Download & Install")
+                                    .clicked()
+                            {
+                                action = Some(MoreAction::DownloadUpdate(rel.clone()));
+                            }
+                            if !rel.html_url.is_empty()
+                                && secondary_icon_button(
+                                    ui,
+                                    pal,
+                                    Icon::ExternalLink,
+                                    "Release Notes",
+                                )
+                                .clicked()
+                            {
+                                let _ = open::that(&rel.html_url);
+                            }
+                        });
+                    });
+            }
+            UpdateStatus::Downloading { version, filename } => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(
+                        RichText::new(format!(
+                            "Downloading v{version} ({filename}) & verifying SHA-256..."
+                        ))
+                        .size(12.0)
+                        .color(MOODLE_BLUE),
+                    );
+                });
+            }
+            UpdateStatus::Downloaded {
+                version,
+                path,
+                sha256_verified,
+            } => {
+                Frame::NONE
+                    .fill(Color32::from_rgba_unmultiplied(46, 133, 64, 22))
+                    .stroke(Stroke::new(1.0_f32, MOODLE_GREEN))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(Margin::symmetric(12, 10))
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(format!("v{version} ready to install"))
+                                    .size(12.5)
+                                    .strong()
+                                    .color(MOODLE_GREEN),
+                            );
+                            if *sha256_verified {
+                                pill_badge(
+                                    ui,
+                                    "SHA-256 Verified",
+                                    Color32::from_rgba_unmultiplied(46, 133, 64, 34),
+                                    MOODLE_GREEN,
+                                );
+                            }
+                        });
+                        ui.add_space(6.0);
+                        if primary_icon_button(ui, Icon::ExternalLink, "Launch Installer").clicked()
+                        {
+                            action = Some(MoreAction::LaunchDownloadedUpdate(path.clone()));
+                        }
+                    });
+            }
+            UpdateStatus::Error(err) => {
+                ui.label(RichText::new(err).size(11.5).color(MOODLE_RED));
+            }
+        }
     });
 
     action
