@@ -14,7 +14,8 @@ A fast, lightweight (~7 MB release binary), 100% pure-Rust desktop client for Mo
 - **Courses & Activities**:
   - Search & filter (`All`, `In progress`, `Future`, `Past`, `Starred`) in a responsive multi-column card grid with upcoming deadline cues.
   - Course Detail with a 2-column layout (sections & modules on the left; Upcoming Deadlines, Grades Snapshot, quick Assignments jump list, and Course Info on the right).
-  - View **Files & Folders** (one-click Download / Save & Open), **Pages**, **Quizzes**, **Forums** (read threads & post replies), **Attendance** (`mod_attendance` via `mobile_view_activity` & sessions), and toggle manual activity completion.
+  - View **Files & Folders** (one-click Download / Save & Open), **Pages**, **Forums** (read threads & post replies), **Attendance** (`mod_attendance` via `mobile_view_activity` & sessions), and toggle manual activity completion.
+  - **Native Interactive Quiz-Taking & Review**: View quiz rules and attempt history, start or resume timed attempts directly in-app (single-choice, multi-select, true/false, short answer, numerical, essay, and matching dropdowns with live countdown timer, pagination, Save Progress, and Submit & Finish), and review graded attempts with question feedback — plus a one-click browser fallback for custom canvas question types.
 - **Native Assignment File Uploads & Graded Feedback**:
   - Pick one or more local files with your OS native file picker (`rfd`), upload directly via `/webservice/upload.php`, save submissions (`mod_assign_save_submission`), and finalize for grading (`mod_assign_submit_for_grading`) without opening a browser.
   - View graded submission **Feedback & Grade** cards including teacher comments, feedback files, and annotated PDFs.
@@ -23,10 +24,12 @@ A fast, lightweight (~7 MB release binary), 100% pure-Rust desktop client for Mo
   - Interactive monthly calendar + event list.
   - In-app Notification Center with unread filter, mark-as-read, and direct click-to-course navigation.
   - Split-pane Moodle Messaging with live thread history and reply composer.
-- **Background OS Notifications & System Tray**:
+- **Background OS Notifications, Autostart & System Tray**:
   - Minimizes cleanly to the system tray on close (`Open Moodle Desktop`, `Check Notifications Now`, `Quit`).
+  - Built-in **Launch on Login** toggle in Settings (Windows Registry, macOS `LaunchAgents`, Linux XDG autostart).
   - Background polling for Moodle popup notifications, unread messages, and 24h/1h assignment deadline reminders with deduplication.
-  - Clicking an OS toast brings the app forward and opens the relevant course, assignment tab, or chat thread.
+  - Clicking an OS toast brings the app forward and opens the relevant course, assignment tab, or chat thread (Windows WinRT + Linux D-Bus actions).
+- **In-App Auto-Updater**: Automatically checks GitHub Releases on startup (or manually in **More & Settings**), matches the right installer for your OS & CPU architecture, verifies its SHA-256 digest against `SHA256SUMS.txt` using pure-Rust SHA-256, and launches the installer.
 - **Light & Dark Theme + Offline Cache**: Instant Light/Dark switching and local `redb` caching so courses and schedules load immediately even offline.
 
 ---
@@ -38,13 +41,15 @@ Every GitHub Release ships native installers with the Moodle app icon, custom in
 | Platform | Recommended Setup | Alternative | Capabilities |
 | --- | --- | --- | --- |
 | **Windows 10 / 11 (x64)** | `moodle-desktop-windows-x64-setup.exe` (Inno Setup) | `moodle-desktop-windows-x64-portable.exe` | All Users (`Program Files`) or Current User (`%LOCALAPPDATA%\Programs`), custom folder, Start Menu AUMID shortcut, optional **Start with Windows (minimized)**, clean uninstaller |
-| **macOS (Apple Silicon)** | `moodle-desktop-macos-arm64-installer.pkg` | `moodle-desktop-macos-arm64.dmg` | Native `.app` bundle with retina `AppIcon.icns`; All Users (`/Applications`), Current User (`~/Applications`), or custom location |
-| **Linux (x64)** | `moodle-desktop-linux-x64.deb` | `moodle-desktop-linux-x64-installer.tar.gz` (`./install.sh`) | Desktop entry + 512px hicolor icon; interactive `install.sh` supports All Users / Current User, custom `--prefix`, `--autostart`, and `--uninstall` |
+| **macOS (Universal — Apple Silicon + Intel)** | `moodle-desktop-macos-universal-installer.pkg` | `moodle-desktop-macos-universal.dmg` | Universal `arm64 + x86_64` `.app` bundle with retina `AppIcon.icns`; All Users (`/Applications`), Current User (`~/Applications`), or custom location |
+| **Linux (x64 & ARM64)** | `moodle-desktop-linux-{x64,arm64}.deb` | `moodle-desktop-linux-{x64,arm64}-installer.tar.gz` (`./install.sh`) | Desktop entry + 512px hicolor icon; interactive `install.sh` supports All Users / Current User, custom `--prefix`, `--autostart`, and `--uninstall` |
 
-> **Note:** Local runtime verification was performed on **Windows 11**. macOS and Linux installers are cross-platform and built automatically via GitHub Actions in [`.github/workflows/release.yml`](.github/workflows/release.yml).
+Every release publishes `SHA256SUMS.txt` checksums (verified automatically by the in-app updater). See [`docs/SIGNING.md`](docs/SIGNING.md) to enable automated Windows Authenticode signing and Apple Developer ID notarization via GitHub Actions secrets.
 
 ### Command-Line Flags
-- `--minimized` / `-m`: Starts hidden directly in the system tray (used automatically by the optional Start-on-Login task).
+- `--minimized` / `-m`: Starts hidden directly in the system tray (used automatically by Start-on-Login).
+- `--version` / `-V`: Prints the application version and exits.
+- `--help` / `-h`: Prints CLI usage information and exits.
 
 ---
 
@@ -59,11 +64,14 @@ src/
 │   ├── client.rs           # Encapsulated MoodleClient (auth, REST RPC, uploads/downloads)
 │   └── models.rs           # Strongly-typed Moodle Web Services DTOs
 ├── core/                   # Domain entities & OS services
+│   ├── autostart.rs        # Cross-platform Launch-on-Login (Windows/macOS/Linux)
 │   ├── config.rs           # SavedAccount, RecentSite, AppSettings
-│   ├── storage.rs          # StorageRepository (ACID redb persistence & offline cache)
 │   ├── html.rs             # HTML sanitizer, &nbsp; decoder & Moodle Mobile template parser
-│   ├── notifications.rs    # NotificationService (OS toasts, AUMID registration, click routing)
-│   └── tray.rs             # SystemTrayController & embedded brand icon decoder
+│   ├── notifications.rs    # NotificationService (Windows/macOS/Linux toasts & click routing)
+│   ├── quiz_parser.rs      # Pure-Rust Moodle Quiz HTML question & feedback parser
+│   ├── storage.rs          # StorageRepository (ACID redb persistence & offline cache)
+│   ├── tray.rs             # SystemTrayController & embedded brand icon decoder
+│   └── updater.rs          # GitHub Releases auto-updater + pure-Rust SHA-256 verification
 ├── app/                    # Application state & orchestration
 │   ├── mod.rs              # MoodleDesktopApp coordinator (eframe::App)
 │   ├── events.rs           # Typed async AppEvent message bus
@@ -75,10 +83,11 @@ src/
     ├── site_selector.rs    # Launch environment picker & login screen
     ├── home.rs             # Dashboard, stats, recent courses, timeline & alerts
     ├── courses.rs          # Courses grid, detail rail, assignments uploader, attendance, grades
+    ├── quiz_view.rs        # Native interactive Quiz Runner & Attempt Review views
     ├── calendar.rs         # Interactive monthly calendar & upcoming events
     ├── notifications_view.rs
     ├── messages_view.rs
-    └── more_view.rs        # 2-column profile, accounts, notifications & appearance settings
+    └── more_view.rs        # 2-column profile, accounts, updates, notifications & settings
 ```
 
 ---

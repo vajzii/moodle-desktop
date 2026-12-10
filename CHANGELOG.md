@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 and [Conventional Commits](https://www.conventionalcommits.org/).
 
+## [1.0.0] - 2026-12-10
+
+### Added
+- **In-App Auto-Updater (`src/core/updater.rs`)**: Automatically checks GitHub Releases on startup (configurable in **More & Settings**), displays a dismissible update banner when a newer release is available, matches the right installer for the current OS & CPU architecture, verifies downloads against `SHA256SUMS.txt` using pure-Rust FIPS 180-4 SHA-256, and launches the installer.
+- **Native Interactive Quiz-Taking & Review (`src/core/quiz_parser.rs`, `src/ui/quiz_view.rs`)**: Full Moodle `mod_quiz` Web Services integration (`get_quiz_access_information`, `get_user_attempts`, `start_attempt`, `get_attempt_data`, `process_attempt`, `get_attempt_review`) with live countdown timer, page navigation, Save Progress, Submit & Finish confirmation, support for single-choice, multi-select, true/false, short answer, numerical, essay, and matching dropdown questions, plus graded Attempt Review with question feedback.
+- **Cross-Platform Autostart Manager (`src/core/autostart.rs`)**: In-app **Launch automatically on login (minimized to tray)** toggle wired to Windows Registry (`HKCU\...\Run`), macOS `~/Library/LaunchAgents/org.moodledesktop.app.plist`, and Linux `~/.config/autostart/moodle-desktop.desktop`.
+- **Linux & macOS Notification Parity**: Added Linux D-Bus click-to-navigate notification actions + desktop icon path, and macOS bundle identifier (`org.moodledesktop.app`) registration.
+- **Universal macOS & Linux ARM64 Release Matrix**: CI now produces a single Universal macOS binary (`arm64` + `x86_64` via `lipo`), Linux `x64` + `arm64` `.deb` and cross-distro installers, Windows `x64` setup + portable executables, `SHA256SUMS.txt` release checksums, automated headless smoke tests across all platforms, and turnkey optional Windows Authenticode + Apple Developer ID signing & notarization hooks (documented in `docs/SIGNING.md`).
+- **CLI Flags**: Added `--version` / `-V` and `--help` / `-h`.
+
 ## [0.2.0] - 2026-12-10
 
 ### Added
