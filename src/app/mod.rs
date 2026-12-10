@@ -1,0 +1,1648 @@
+//! Main application controller coordinating views, async Moodle API tasks,
+//! local storage, desktop notifications, and the system tray.
+
+pub mod events;
+pub mod sidebar;
+pub mod state;
+
+use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use chrono::Utc;
+use egui::{Color32, RichText};
+use tracing::{error, info, warn};
+
+use crate::api::{CourseSection, MoodleClient};
+use crate::core::notifications::NotificationTarget;
+use crate::core::{
+    load_moodle_logo_color_image, AppSettings, NotificationService, RecentSite, SavedAccount,
+    StorageRepository, SystemTrayController, TrayAction,
+};
+use crate::ui::calendar::{render_calendar_view, CalendarAction, CalendarViewState};
+use crate::ui::courses::{
+    render_courses_view, ActivityDetailData, CourseFilter, CoursesAction, CoursesViewState,
+};
+use crate::ui::home::{render_home, HomeAction, TimelineFilter};
+use crate::ui::messages_view::{render_messages_view, MessagesAction, MessagesViewState};
+use crate::ui::more_view::{render_more_view, MoreAction};
+use crate::ui::notifications_view::{
+    render_notifications_view, NotificationsAction, NotificationsViewState,
+};
+use crate::ui::site_selector::{render_site_selector, SiteSelectorAction, SiteSelectorState};
+use crate::ui::theme::{apply_moodle_theme, configure_fonts, MOODLE_GREEN, MOODLE_RED};
+
+use self::events::AppEvent;
+use self::sidebar::{NavTab, SidebarAction, SidebarView};
+use self::state::WorkspaceState;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AppScreen {
+    SiteSelector,
+    Workspace,
+}
+
+struct ToastBanner {
+    text: String,
+    is_error: bool,
+    expires_at: Instant,
+}
+
+/// Top-level `eframe::App` coordinator for Moodle Desktop.
+pub struct MoodleDesktopApp {
+    rt: Arc<tokio::runtime::Runtime>,
+    tx: Sender<AppEvent>,
+    rx: Receiver<AppEvent>,
+    storage: StorageRepository,
+    notifications: NotificationService,
+    tray: Option<SystemTrayController>,
+    logo_texture: egui::TextureHandle,
+    settings: AppSettings,
+
+    screen: AppScreen,
+    active_tab: NavTab,
+    allow_quit: bool,
+
+    // Accounts & Moodle client
+    recent_sites: Vec<RecentSite>,
+    saved_accounts: Vec<SavedAccount>,
+    active_account: Option<SavedAccount>,
+    client: Option<MoodleClient>,
+    workspace: WorkspaceState,
+
+    // Sub-view UI states
+    site_selector_state: SiteSelectorState,
+    timeline_filter: TimelineFilter,
+    courses_state: CoursesViewState,
+    calendar_state: CalendarViewState,
+    notifications_state: NotificationsViewState,
+    messages_state: MessagesViewState,
+
+    // Background sync & feedback flags
+    is_syncing: bool,
+    loading_course: bool,
+    loading_notifications: bool,
+    loading_messages: bool,
+    has_done_initial_poll: bool,
+    last_poll_at: Instant,
+    toast: Option<ToastBanner>,
+}
+
+impl MoodleDesktopApp {
+    /// Initializes fonts, storage, Windows AUMID notifications, system tray, and background ticker.
+    pub fn new(cc: &eframe::CreationContext<'_>, rt: Arc<tokio::runtime::Runtime>) -> Self {
+        configure_fonts(&cc.egui_ctx);
+
+        let (tx, rx) = mpsc::channel();
+        let storage = StorageRepository::open().expect("Failed to open local storage");
+        let notifications =
+            NotificationService::new(storage.data_dir(), tx.clone(), cc.egui_ctx.clone());
+        let settings = storage.load_settings();
+        let recent_sites = storage.list_recent_sites().unwrap_or_default();
+        let saved_accounts = storage.list_accounts().unwrap_or_default();
+        let active_account = storage.get_active_account().unwrap_or(None);
+
+        let tray = match SystemTrayController::new() {
+            Ok(t) => Some(t),
+            Err(e) => {
+                warn!("System tray unavailable: {e}");
+                None
+            }
+        };
+
+        let logo_img = load_moodle_logo_color_image(128);
+        let logo_texture =
+            cc.egui_ctx
+                .load_texture("moodle_brand_logo", logo_img, egui::TextureOptions::LINEAR);
+
+        // Lightweight background wakeup ticker so tray actions and polling stay responsive while minimized.
+        let repaint_ctx = cc.egui_ctx.clone();
+        std::thread::spawn(move || loop {
+            std::thread::sleep(Duration::from_millis(700));
+            repaint_ctx.request_repaint();
+        });
+
+        let mut app = Self {
+            rt,
+            tx,
+            rx,
+            storage,
+            notifications,
+            tray,
+            logo_texture,
+            settings,
+            screen: if active_account.is_some() {
+                AppScreen::Workspace
+            } else {
+                AppScreen::SiteSelector
+            },
+            active_tab: NavTab::Home,
+            allow_quit: false,
+            recent_sites,
+            saved_accounts,
+            active_account: None,
+            client: None,
+            workspace: WorkspaceState::default(),
+            site_selector_state: SiteSelectorState::default(),
+            timeline_filter: TimelineFilter::Next30Days,
+            courses_state: CoursesViewState::default(),
+            calendar_state: CalendarViewState::default(),
+            notifications_state: NotificationsViewState::default(),
+            messages_state: MessagesViewState::default(),
+            is_syncing: false,
+            loading_course: false,
+            loading_notifications: false,
+            loading_messages: false,
+            has_done_initial_poll: false,
+            last_poll_at: Instant::now(),
+            toast: None,
+        };
+
+        if let Some(acc) = active_account {
+            app.activate_account(acc, &cc.egui_ctx);
+        }
+
+        app
+    }
+
+    fn show_toast(&mut self, text: impl Into<String>, is_error: bool) {
+        self.toast = Some(ToastBanner {
+            text: text.into(),
+            is_error,
+            expires_at: Instant::now() + Duration::from_secs(5),
+        });
+    }
+
+    fn update_tray_status(&self) {
+        if let Some(tray) = &self.tray {
+            let site = self.active_account.as_ref().map(|a| a.site_name.as_str());
+            let total =
+                self.workspace.unread_notifications + self.workspace.unread_messages_count();
+            tray.update_status(site, total);
+        }
+    }
+
+    fn activate_account(&mut self, account: SavedAccount, ctx: &egui::Context) {
+        let client = match MoodleClient::new(account.site_url.clone(), account.token.clone()) {
+            Ok(c) => c,
+            Err(e) => {
+                self.show_toast(format!("Failed to initialize Moodle client: {e}"), true);
+                return;
+            }
+        };
+
+        self.workspace.hydrate_for_account(&account, &self.storage);
+        self.courses_state.selected_course_id = None;
+        self.messages_state.selected_conversation_id = None;
+
+        self.active_account = Some(account);
+        self.client = Some(client);
+        self.screen = AppScreen::Workspace;
+        self.active_tab = NavTab::Home;
+        self.has_done_initial_poll = false;
+        self.last_poll_at = Instant::now();
+        self.update_tray_status();
+
+        self.sync_all(ctx, false);
+    }
+
+    fn sync_all(&mut self, ctx: &egui::Context, from_background_poll: bool) {
+        let (Some(client), Some(acc)) = (self.client.clone(), self.active_account.clone()) else {
+            return;
+        };
+        let user_id = acc.user_id;
+        self.is_syncing = true;
+        self.last_poll_at = Instant::now();
+
+        if !from_background_poll {
+            let c = client.clone();
+            let tx = self.tx.clone();
+            let ctx_c = ctx.clone();
+            self.rt.spawn(async move {
+                let res = c.get_site_info().await.map_err(|e| e.to_string());
+                let _ = tx.send(AppEvent::SiteInfoLoaded(res));
+                ctx_c.request_repaint();
+            });
+
+            let filter = self.courses_state.active_filter().as_moodle_classification();
+            let c = client.clone();
+            let tx = self.tx.clone();
+            let ctx_c = ctx.clone();
+            self.rt.spawn(async move {
+                let res = c
+                    .get_courses_by_classification(filter, user_id)
+                    .await
+                    .map_err(|e| e.to_string());
+                let _ = tx.send(AppEvent::CoursesLoaded(res));
+                ctx_c.request_repaint();
+            });
+
+            let c = client.clone();
+            let tx = self.tx.clone();
+            let ctx_c = ctx.clone();
+            self.rt.spawn(async move {
+                let res = c.get_recent_courses(user_id).await.map_err(|e| e.to_string());
+                let _ = tx.send(AppEvent::RecentCoursesLoaded(res));
+                ctx_c.request_repaint();
+            });
+        }
+
+        // Timeline / Calendar events (also feeds upcoming deadline reminders)
+        {
+            let c = client.clone();
+            let tx = self.tx.clone();
+            let ctx_c = ctx.clone();
+            let from = Utc::now().timestamp() - 7 * 86400;
+            self.rt.spawn(async move {
+                let res = c
+                    .get_timeline_events(from, None, 50)
+                    .await
+                    .map_err(|e| e.to_string());
+                let _ = tx.send(AppEvent::TimelineLoaded(res));
+                ctx_c.request_repaint();
+            });
+        }
+
+        self.fetch_notifications(ctx, from_background_poll);
+        self.fetch_conversations(ctx, from_background_poll);
+    }
+
+    fn fetch_notifications(&mut self, ctx: &egui::Context, from_background_poll: bool) {
+        let (Some(client), Some(acc)) = (self.client.clone(), self.active_account.clone()) else {
+            return;
+        };
+        self.loading_notifications = true;
+        let tx = self.tx.clone();
+        let ctx_c = ctx.clone();
+        let user_id = acc.user_id;
+        self.rt.spawn(async move {
+            let res = client
+                .get_popup_notifications(user_id, 40)
+                .await
+                .map(|r| (r.notifications, r.unreadcount))
+                .map_err(|e| e.to_string());
+            let _ = tx.send(AppEvent::NotificationsLoaded {
+                result: res,
+                from_background_poll,
+            });
+            ctx_c.request_repaint();
+        });
+    }
+
+    fn fetch_conversations(&mut self, ctx: &egui::Context, from_background_poll: bool) {
+        let (Some(client), Some(acc)) = (self.client.clone(), self.active_account.clone()) else {
+            return;
+        };
+        self.loading_messages = true;
+        let tx = self.tx.clone();
+        let ctx_c = ctx.clone();
+        let user_id = acc.user_id;
+        self.rt.spawn(async move {
+            let res = client
+                .get_conversations(user_id)
+                .await
+                .map_err(|e| e.to_string());
+            let _ = tx.send(AppEvent::ConversationsLoaded {
+                result: res,
+                from_background_poll,
+            });
+            ctx_c.request_repaint();
+        });
+    }
+
+    fn fetch_course_details(&mut self, course_id: i64, ctx: &egui::Context) {
+        let (Some(client), Some(acc)) = (self.client.clone(), self.active_account.clone()) else {
+            return;
+        };
+        if !self.workspace.course_sections.contains_key(&course_id) {
+            if let Some(cached) = self
+                .storage
+                .load_cache::<Vec<CourseSection>>(&acc.id, &format!("course_sections:{course_id}"))
+            {
+                self.workspace.course_sections.insert(course_id, cached);
+            }
+        }
+        self.loading_course = true;
+        let tx = self.tx.clone();
+        let ctx_c = ctx.clone();
+        let user_id = acc.user_id;
+        self.rt.spawn(async move {
+            let (sections, assignments, forums, grades, pages, quizzes) = tokio::join!(
+                client.get_course_contents(course_id),
+                client.get_course_assignments(course_id),
+                client.get_course_forums(course_id),
+                client.get_course_grades(course_id, user_id),
+                client.get_course_pages(course_id),
+                client.get_course_quizzes(course_id),
+            );
+            let _ = tx.send(AppEvent::CourseContentLoaded {
+                course_id,
+                sections: sections.map_err(|e| e.to_string()),
+                assignments: assignments.map_err(|e| e.to_string()),
+                forums: forums.map_err(|e| e.to_string()),
+                grades: grades.map_err(|e| e.to_string()),
+                pages: pages.map_err(|e| e.to_string()),
+                quizzes: quizzes.map_err(|e| e.to_string()),
+            });
+            ctx_c.request_repaint();
+        });
+    }
+
+    fn drain_events(&mut self, ctx: &egui::Context) {
+        while let Ok(ev) = self.rx.try_recv() {
+            match ev {
+                AppEvent::SiteVerified(res) => {
+                    self.site_selector_state.busy = false;
+                    match res {
+                        Ok(cfg) => {
+                            let _ = self
+                                .storage
+                                .upsert_recent_site(cfg.canonical_url(), &cfg.sitename);
+                            self.recent_sites = self.storage.list_recent_sites().unwrap_or_default();
+                            self.site_selector_state.verified_site = Some(cfg);
+                            self.site_selector_state.error_message = None;
+                        }
+                        Err(err) => self.site_selector_state.error_message = Some(err),
+                    }
+                }
+                AppEvent::AuthCompleted(res) => {
+                    self.site_selector_state.busy = false;
+                    match res {
+                        Ok((account, site_info)) => {
+                            if let Err(e) = self.storage.upsert_account(&account, true) {
+                                error!("Failed to save account: {e}");
+                            }
+                            self.saved_accounts = self.storage.list_accounts().unwrap_or_default();
+                            self.recent_sites = self.storage.list_recent_sites().unwrap_or_default();
+                            self.site_selector_state.password.clear();
+                            self.site_selector_state.manual_token.clear();
+                            self.site_selector_state.verified_site = None;
+                            self.site_selector_state.error_message = None;
+
+                            self.activate_account(account, ctx);
+                            self.workspace.site_info = site_info;
+                            self.show_toast("Signed in successfully!", false);
+                        }
+                        Err(err) => self.site_selector_state.error_message = Some(err),
+                    }
+                }
+                AppEvent::SiteInfoLoaded(Ok(info)) => {
+                    self.workspace.site_info = info;
+                    self.is_syncing = false;
+                }
+                AppEvent::SiteInfoLoaded(Err(e)) => {
+                    warn!("Site info error: {e}");
+                    self.is_syncing = false;
+                }
+                AppEvent::CoursesLoaded(Ok(courses)) => {
+                    if let Some(acc) = &self.active_account {
+                        let _ = self.storage.save_cache(&acc.id, "courses", &courses);
+                    }
+                    self.workspace.courses = courses;
+                    self.is_syncing = false;
+                }
+                AppEvent::CoursesLoaded(Err(e)) => {
+                    warn!("Courses error: {e}");
+                    self.is_syncing = false;
+                }
+                AppEvent::RecentCoursesLoaded(Ok(recent)) => {
+                    if let Some(acc) = &self.active_account {
+                        let _ = self.storage.save_cache(&acc.id, "recent_courses", &recent);
+                    }
+                    self.workspace.recent_courses = recent;
+                }
+                AppEvent::RecentCoursesLoaded(Err(_)) => {}
+                AppEvent::TimelineLoaded(Ok(events)) => {
+                    if let Some(acc) = &self.active_account {
+                        let _ = self.storage.save_cache(&acc.id, "timeline", &events);
+                        self.notifications.dispatch_unseen_alerts(
+                            &self.storage,
+                            &acc.id,
+                            &acc.site_name,
+                            acc.user_id,
+                            &self.settings,
+                            &self.workspace.courses,
+                            &self.workspace.course_sections,
+                            &[],
+                            &[],
+                            &events,
+                            !self.has_done_initial_poll,
+                        );
+                    }
+                    self.workspace.timeline_events = events;
+                }
+                AppEvent::TimelineLoaded(Err(e)) => warn!("Timeline load error: {e}"),
+                AppEvent::CourseContentLoaded {
+                    course_id,
+                    sections,
+                    assignments,
+                    forums,
+                    grades,
+                    pages,
+                    quizzes,
+                } => {
+                    self.loading_course = false;
+                    if let Ok(secs) = sections {
+                        if let Some(acc) = &self.active_account {
+                            let _ = self.storage.save_cache(
+                                &acc.id,
+                                &format!("course_sections:{course_id}"),
+                                &secs,
+                            );
+                        }
+                        self.workspace.course_sections.insert(course_id, secs);
+                    }
+                    if let Ok(a) = assignments {
+                        self.workspace.course_assignments.insert(course_id, a);
+                    }
+                    if let Ok(f) = forums {
+                        self.workspace.course_forums.insert(course_id, f);
+                    }
+                    if let Ok(g) = grades {
+                        self.workspace.course_grades.insert(course_id, g);
+                    }
+                    if let Ok(p) = pages {
+                        self.workspace.course_pages.insert(course_id, p);
+                    }
+                    if let Ok(q) = quizzes {
+                        self.workspace.course_quizzes.insert(course_id, q);
+                    }
+                }
+                AppEvent::ModuleActivityLoaded {
+                    cmid,
+                    mobile_content,
+                    attendance_sessions,
+                    error,
+                } => {
+                    self.workspace.activity_details.insert(
+                        cmid,
+                        ActivityDetailData {
+                            loading: false,
+                            mobile_content,
+                            attendance_sessions,
+                            error,
+                        },
+                    );
+                }
+                AppEvent::AssignmentStatusLoaded { assign_id, result } => match result {
+                    Ok(st) => {
+                        self.workspace.assignment_statuses.insert(assign_id, st);
+                    }
+                    Err(e) => self.show_toast(format!("Assignment status error: {e}"), true),
+                },
+                AppEvent::AssignmentFilesPicked { assign_id, files } => {
+                    if !files.is_empty() {
+                        let entry = self.courses_state.staged_files.entry(assign_id).or_default();
+                        for f in files {
+                            if !entry.contains(&f) {
+                                entry.push(f);
+                            }
+                        }
+                    }
+                }
+                AppEvent::AssignmentUploaded { assign_id, result } => {
+                    self.courses_state.uploading_assignment_id = None;
+                    match result {
+                        Ok(()) => {
+                            self.courses_state.staged_files.remove(&assign_id);
+                            self.courses_state.online_text_drafts.remove(&assign_id);
+                            self.show_toast("Assignment uploaded and saved to Moodle!", false);
+                            self.handle_courses_action(
+                                CoursesAction::LoadAssignmentStatus(assign_id),
+                                ctx,
+                            );
+                        }
+                        Err(e) => self.show_toast(format!("Upload failed: {e}"), true),
+                    }
+                }
+                AppEvent::AssignmentFinalized { assign_id, result } => {
+                    self.courses_state.uploading_assignment_id = None;
+                    match result {
+                        Ok(()) => {
+                            self.show_toast("Assignment submitted for grading!", false);
+                            self.handle_courses_action(
+                                CoursesAction::LoadAssignmentStatus(assign_id),
+                                ctx,
+                            );
+                        }
+                        Err(e) => self.show_toast(format!("Final submission failed: {e}"), true),
+                    }
+                }
+                AppEvent::ForumDiscussionsLoaded { forum_id, result } => match result {
+                    Ok(discs) => {
+                        self.workspace.forum_discussions.insert(forum_id, discs);
+                    }
+                    Err(e) => self.show_toast(format!("Forum load error: {e}"), true),
+                },
+                AppEvent::DiscussionPostsLoaded {
+                    discussion_id,
+                    result,
+                } => match result {
+                    Ok(posts) => {
+                        self.workspace.discussion_posts.insert(discussion_id, posts);
+                    }
+                    Err(e) => self.show_toast(format!("Discussion posts error: {e}"), true),
+                },
+                AppEvent::ForumReplySent {
+                    discussion_id,
+                    result,
+                } => match result {
+                    Ok(()) => {
+                        self.show_toast("Reply posted!", false);
+                        if let Some(client) = self.client.clone() {
+                            let tx = self.tx.clone();
+                            let ctx_c = ctx.clone();
+                            self.rt.spawn(async move {
+                                let res = client
+                                    .get_discussion_posts(discussion_id)
+                                    .await
+                                    .map_err(|e| e.to_string());
+                                let _ = tx.send(AppEvent::DiscussionPostsLoaded {
+                                    discussion_id,
+                                    result: res,
+                                });
+                                ctx_c.request_repaint();
+                            });
+                        }
+                    }
+                    Err(e) => self.show_toast(format!("Failed to post reply: {e}"), true),
+                },
+                AppEvent::CompletionToggled { course_id, result } => match result {
+                    Ok(()) => self.fetch_course_details(course_id, ctx),
+                    Err(e) => self.show_toast(format!("Completion update failed: {e}"), true),
+                },
+                AppEvent::NotificationsLoaded {
+                    result,
+                    from_background_poll,
+                } => {
+                    self.loading_notifications = false;
+                    self.is_syncing = false;
+                    if let Ok((notifs, unread)) = result {
+                        if let Some(acc) = &self.active_account {
+                            let _ = self.storage.save_cache(&acc.id, "notifications", &notifs);
+                            let suppress = !self.has_done_initial_poll && !from_background_poll;
+                            self.notifications.dispatch_unseen_alerts(
+                                &self.storage,
+                                &acc.id,
+                                &acc.site_name,
+                                acc.user_id,
+                                &self.settings,
+                                &self.workspace.courses,
+                                &self.workspace.course_sections,
+                                &notifs,
+                                &[],
+                                &[],
+                                suppress,
+                            );
+                        }
+                        self.workspace.notifications = notifs;
+                        self.workspace.unread_notifications = unread;
+                        self.has_done_initial_poll = true;
+                        self.update_tray_status();
+                    }
+                }
+                AppEvent::NotificationMarkedRead(res) => match res {
+                    Ok(()) => self.fetch_notifications(ctx, false),
+                    Err(e) => self.show_toast(format!("Could not mark read: {e}"), true),
+                },
+                AppEvent::ConversationsLoaded {
+                    result,
+                    from_background_poll,
+                } => {
+                    self.loading_messages = false;
+                    if let Ok(convs) = result {
+                        if let Some(acc) = &self.active_account {
+                            let _ = self.storage.save_cache(&acc.id, "conversations", &convs);
+                            let suppress = !self.has_done_initial_poll && !from_background_poll;
+                            self.notifications.dispatch_unseen_alerts(
+                                &self.storage,
+                                &acc.id,
+                                &acc.site_name,
+                                acc.user_id,
+                                &self.settings,
+                                &self.workspace.courses,
+                                &self.workspace.course_sections,
+                                &[],
+                                &convs,
+                                &[],
+                                suppress,
+                            );
+                        }
+                        self.workspace.conversations = convs;
+                        self.update_tray_status();
+                    }
+                }
+                AppEvent::ConversationMessagesLoaded {
+                    conversation_id,
+                    result,
+                } => match result {
+                    Ok(msgs) => {
+                        self.workspace
+                            .conversation_messages
+                            .insert(conversation_id, msgs);
+                    }
+                    Err(e) => self.show_toast(format!("Could not load messages: {e}"), true),
+                },
+                AppEvent::MessageSent {
+                    conversation_id,
+                    result,
+                } => match result {
+                    Ok(()) => {
+                        if let (Some(client), Some(acc)) =
+                            (self.client.clone(), self.active_account.clone())
+                        {
+                            let tx = self.tx.clone();
+                            let ctx_c = ctx.clone();
+                            self.rt.spawn(async move {
+                                let res = client
+                                    .get_conversation_messages(acc.user_id, conversation_id)
+                                    .await
+                                    .map_err(|e| e.to_string());
+                                let _ = tx.send(AppEvent::ConversationMessagesLoaded {
+                                    conversation_id,
+                                    result: res,
+                                });
+                                ctx_c.request_repaint();
+                            });
+                        }
+                    }
+                    Err(e) => self.show_toast(format!("Failed to send message: {e}"), true),
+                },
+                AppEvent::FileDownloaded {
+                    filename,
+                    path,
+                    open_after,
+                    result,
+                } => match result {
+                    Ok(()) => {
+                        self.show_toast(format!("Saved {filename} to {}", path.display()), false);
+                        if open_after {
+                            let _ = open::that(&path);
+                        }
+                    }
+                    Err(e) => self.show_toast(format!("Download failed: {e}"), true),
+                },
+                AppEvent::NotificationActivated(target) => {
+                    // Restore & bring window to foreground (even if hidden in system tray)
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+
+                    if self.active_account.is_some() {
+                        self.screen = AppScreen::Workspace;
+                        match target {
+                            NotificationTarget::Home => {
+                                self.active_tab = NavTab::Home;
+                            }
+                            NotificationTarget::Course {
+                                course_id,
+                                open_assignments,
+                            } => {
+                                self.active_tab = NavTab::Courses;
+                                self.handle_courses_action(
+                                    CoursesAction::SelectCourse(course_id),
+                                    ctx,
+                                );
+                                if open_assignments {
+                                    self.courses_state.detail_tab =
+                                        Some(crate::ui::courses::CourseDetailTab::Assignments);
+                                }
+                            }
+                            NotificationTarget::Conversation(conv_id) => {
+                                self.active_tab = NavTab::Messages;
+                                self.messages_state.selected_conversation_id = Some(conv_id);
+                                if let (Some(client), Some(acc)) =
+                                    (self.client.clone(), self.active_account.clone())
+                                {
+                                    let tx = self.tx.clone();
+                                    let ctx_c = ctx.clone();
+                                    self.rt.spawn(async move {
+                                        let res = client
+                                            .get_conversation_messages(acc.user_id, conv_id)
+                                            .await
+                                            .map_err(|e| e.to_string());
+                                        let _ = tx.send(AppEvent::ConversationMessagesLoaded {
+                                            conversation_id: conv_id,
+                                            result: res,
+                                        });
+                                        ctx_c.request_repaint();
+                                    });
+                                }
+                            }
+                            NotificationTarget::NotificationsTab {
+                                notification_id,
+                                course_id,
+                            } => {
+                                if let Some(cid) = course_id {
+                                    self.active_tab = NavTab::Courses;
+                                    self.handle_courses_action(
+                                        CoursesAction::SelectCourse(cid),
+                                        ctx,
+                                    );
+                                } else {
+                                    self.active_tab = NavTab::Notifications;
+                                    self.notifications_state.expanded_id = Some(notification_id);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn handle_tray_events(&mut self, ctx: &egui::Context) {
+        let actions = self
+            .tray
+            .as_ref()
+            .map(|t| t.poll_actions())
+            .unwrap_or_default();
+
+        for action in actions {
+            match action {
+                TrayAction::ShowWindow => {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                }
+                TrayAction::CheckNow => {
+                    info!("Manual background notification check triggered from tray");
+                    self.sync_all(ctx, true);
+                }
+                TrayAction::Quit => {
+                    self.allow_quit = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+        }
+    }
+
+    fn handle_site_selector_action(&mut self, act: SiteSelectorAction, ctx: &egui::Context) {
+        match act {
+            SiteSelectorAction::VerifySite(url) => {
+                self.site_selector_state.busy = true;
+                self.site_selector_state.error_message = None;
+                let tx = self.tx.clone();
+                let ctx_c = ctx.clone();
+                self.rt.spawn(async move {
+                    let res = MoodleClient::fetch_public_config(&url)
+                        .await
+                        .map_err(|e| e.to_string());
+                    let _ = tx.send(AppEvent::SiteVerified(res));
+                    ctx_c.request_repaint();
+                });
+            }
+            SiteSelectorAction::RemoveRecentSite(url) => {
+                let _ = self.storage.remove_recent_site(&url);
+                self.recent_sites = self.storage.list_recent_sites().unwrap_or_default();
+            }
+            SiteSelectorAction::LoginWithPassword {
+                site_url,
+                site_name,
+                username,
+                password,
+            } => {
+                self.site_selector_state.busy = true;
+                self.site_selector_state.error_message = None;
+                let tx = self.tx.clone();
+                let ctx_c = ctx.clone();
+                self.rt.spawn(async move {
+                    let result = async {
+                        let (token, priv_token) =
+                            MoodleClient::login_with_password(&site_url, &username, &password)
+                                .await?;
+                        let client = MoodleClient::new(site_url.clone(), token.clone())?;
+                        let info = client.get_site_info().await?;
+                        let account = SavedAccount {
+                            id: uuid::Uuid::new_v4().to_string(),
+                            site_url: site_url.clone(),
+                            site_name: if info.sitename.is_empty() {
+                                site_name
+                            } else {
+                                info.sitename.clone()
+                            },
+                            username: if info.username.is_empty() {
+                                username
+                            } else {
+                                info.username.clone()
+                            },
+                            fullname: if info.fullname.is_empty() {
+                                info.username.clone()
+                            } else {
+                                info.fullname.clone()
+                            },
+                            user_id: info.userid,
+                            token,
+                            private_token: priv_token,
+                            user_picture_url: info.userpictureurl.clone(),
+                            last_used_at: Utc::now().timestamp(),
+                            is_active: true,
+                        };
+                        Ok::<_, anyhow::Error>((account, info))
+                    }
+                    .await
+                    .map_err(|e| e.to_string());
+                    let _ = tx.send(AppEvent::AuthCompleted(result));
+                    ctx_c.request_repaint();
+                });
+            }
+            SiteSelectorAction::LoginWithToken {
+                site_url,
+                site_name,
+                token,
+            } => {
+                self.site_selector_state.busy = true;
+                self.site_selector_state.error_message = None;
+                let tx = self.tx.clone();
+                let ctx_c = ctx.clone();
+                self.rt.spawn(async move {
+                    let result = async {
+                        let client = MoodleClient::new(site_url.clone(), token.clone())?;
+                        let info = client.get_site_info().await?;
+                        let account = SavedAccount {
+                            id: uuid::Uuid::new_v4().to_string(),
+                            site_url: site_url.clone(),
+                            site_name: if info.sitename.is_empty() {
+                                site_name
+                            } else {
+                                info.sitename.clone()
+                            },
+                            username: info.username.clone(),
+                            fullname: if info.fullname.is_empty() {
+                                info.username.clone()
+                            } else {
+                                info.fullname.clone()
+                            },
+                            user_id: info.userid,
+                            token,
+                            private_token: None,
+                            user_picture_url: info.userpictureurl.clone(),
+                            last_used_at: Utc::now().timestamp(),
+                            is_active: true,
+                        };
+                        Ok::<_, anyhow::Error>((account, info))
+                    }
+                    .await
+                    .map_err(|e| e.to_string());
+                    let _ = tx.send(AppEvent::AuthCompleted(result));
+                    ctx_c.request_repaint();
+                });
+            }
+            SiteSelectorAction::SwitchSavedAccount(acc_id) => {
+                if let Some(acc) = self.saved_accounts.iter().find(|a| a.id == acc_id).cloned() {
+                    let _ = self.storage.set_active_account(&acc.id);
+                    self.saved_accounts = self.storage.list_accounts().unwrap_or_default();
+                    self.activate_account(acc, ctx);
+                }
+            }
+            SiteSelectorAction::DeleteSavedAccount(acc_id) => {
+                let _ = self.storage.delete_account(&acc_id);
+                if self.active_account.as_ref().map(|a| a.id.as_str()) == Some(acc_id.as_str()) {
+                    self.active_account = None;
+                    self.client = None;
+                }
+                self.saved_accounts = self.storage.list_accounts().unwrap_or_default();
+                self.update_tray_status();
+            }
+            SiteSelectorAction::CancelToActiveAccount => {
+                if self.active_account.is_some() {
+                    self.screen = AppScreen::Workspace;
+                }
+            }
+        }
+    }
+
+    fn handle_courses_action(&mut self, act: CoursesAction, ctx: &egui::Context) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        match act {
+            CoursesAction::ChangeFilter(filter) => {
+                if let Some(acc) = &self.active_account {
+                    let uid = acc.user_id;
+                    let tx = self.tx.clone();
+                    let ctx_c = ctx.clone();
+                    self.rt.spawn(async move {
+                        let res = client
+                            .get_courses_by_classification(filter.as_moodle_classification(), uid)
+                            .await
+                            .map_err(|e| e.to_string());
+                        let _ = tx.send(AppEvent::CoursesLoaded(res));
+                        ctx_c.request_repaint();
+                    });
+                }
+            }
+            CoursesAction::SelectCourse(course_id) => {
+                self.courses_state.selected_course_id = Some(course_id);
+                self.courses_state.detail_tab = None;
+                self.courses_state.selected_assignment_id = None;
+                self.courses_state.selected_forum_id = None;
+                self.courses_state.selected_discussion_id = None;
+                self.fetch_course_details(course_id, ctx);
+            }
+            CoursesAction::CloseCourse => self.courses_state.selected_course_id = None,
+            CoursesAction::RefreshCourse(course_id) => self.fetch_course_details(course_id, ctx),
+            CoursesAction::ToggleCompletion {
+                course_id,
+                cmid,
+                completed,
+            } => {
+                let tx = self.tx.clone();
+                let ctx_c = ctx.clone();
+                self.rt.spawn(async move {
+                    let res = client
+                        .update_manual_completion(cmid, completed)
+                        .await
+                        .map_err(|e| e.to_string());
+                    let _ = tx.send(AppEvent::CompletionToggled {
+                        course_id,
+                        result: res,
+                    });
+                    ctx_c.request_repaint();
+                });
+            }
+            CoursesAction::LoadModuleActivity {
+                course_id,
+                cmid,
+                instance,
+                modname,
+            } => {
+                self.workspace.activity_details.insert(
+                    cmid,
+                    ActivityDetailData {
+                        loading: true,
+                        ..Default::default()
+                    },
+                );
+                let tx = self.tx.clone();
+                let ctx_c = ctx.clone();
+                self.rt.spawn(async move {
+                    let component = format!("mod_{modname}");
+                    let methods: [&str; 2] = if modname == "attendance" {
+                        ["mobile_view_activity", "mobile_course_view"]
+                    } else {
+                        ["mobile_course_view", "mobile_view_activity"]
+                    };
+
+                    let mut mobile_res = client
+                        .get_mobile_plugin_content(&component, methods[0], cmid, course_id)
+                        .await;
+                    if mobile_res.is_err() {
+                        if let Ok(fallback) = client
+                            .get_mobile_plugin_content(&component, methods[1], cmid, course_id)
+                            .await
+                        {
+                            mobile_res = Ok(fallback);
+                        }
+                    }
+
+                    let att_sessions = if modname == "attendance" {
+                        client
+                            .get_attendance_sessions(instance)
+                            .await
+                            .unwrap_or_default()
+                    } else {
+                        Vec::new()
+                    };
+                    let (mobile_content, error) = match mobile_res {
+                        Ok(mc) => (Some(mc), None),
+                        Err(e) => (None, Some(e.to_string())),
+                    };
+                    let _ = tx.send(AppEvent::ModuleActivityLoaded {
+                        cmid,
+                        mobile_content,
+                        attendance_sessions: att_sessions,
+                        error,
+                    });
+                    ctx_c.request_repaint();
+                });
+            }
+            CoursesAction::DownloadFile {
+                url,
+                filename,
+                open_after,
+            } => {
+                let safe_name: String = filename
+                    .chars()
+                    .map(|c| {
+                        if matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') {
+                            '_'
+                        } else {
+                            c
+                        }
+                    })
+                    .collect();
+                let dest = PathBuf::from(&self.settings.download_dir).join(&safe_name);
+                let tx = self.tx.clone();
+                let ctx_c = ctx.clone();
+                self.show_toast(format!("Downloading {safe_name}..."), false);
+                self.rt.spawn(async move {
+                    let res = client
+                        .download_file(&url, &dest)
+                        .await
+                        .map_err(|e| e.to_string());
+                    let _ = tx.send(AppEvent::FileDownloaded {
+                        filename: safe_name,
+                        path: dest,
+                        open_after,
+                        result: res,
+                    });
+                    ctx_c.request_repaint();
+                });
+            }
+            CoursesAction::LoadAssignmentStatus(assign_id) => {
+                let tx = self.tx.clone();
+                let ctx_c = ctx.clone();
+                self.rt.spawn(async move {
+                    let res = client
+                        .get_assignment_status(assign_id)
+                        .await
+                        .map_err(|e| e.to_string());
+                    let _ = tx.send(AppEvent::AssignmentStatusLoaded {
+                        assign_id,
+                        result: res,
+                    });
+                    ctx_c.request_repaint();
+                });
+            }
+            CoursesAction::PickFilesForAssignment(assign_id) => {
+                let tx = self.tx.clone();
+                let ctx_c = ctx.clone();
+                std::thread::spawn(move || {
+                    if let Some(files) = rfd::FileDialog::new()
+                        .set_title("Select file(s) to upload to Moodle")
+                        .pick_files()
+                    {
+                        let _ = tx.send(AppEvent::AssignmentFilesPicked { assign_id, files });
+                        ctx_c.request_repaint();
+                    }
+                });
+            }
+            CoursesAction::UploadAndSubmitAssignment {
+                assign_id,
+                files,
+                online_text,
+            } => {
+                self.courses_state.uploading_assignment_id = Some(assign_id);
+                let tx = self.tx.clone();
+                let ctx_c = ctx.clone();
+                self.show_toast("Uploading file(s) to Moodle...", false);
+                self.rt.spawn(async move {
+                    let res = async {
+                        let mut draft_itemid: Option<i64> = None;
+                        for path in &files {
+                            let uploaded = client
+                                .upload_draft_file(path, draft_itemid.unwrap_or(0))
+                                .await?;
+                            draft_itemid = Some(uploaded.itemid);
+                        }
+                        let text_opt = if online_text.trim().is_empty() {
+                            None
+                        } else {
+                            Some(online_text.as_str())
+                        };
+                        client
+                            .save_assignment_submission(assign_id, draft_itemid, text_opt)
+                            .await
+                    }
+                    .await
+                    .map_err(|e| e.to_string());
+
+                    let _ = tx.send(AppEvent::AssignmentUploaded {
+                        assign_id,
+                        result: res,
+                    });
+                    ctx_c.request_repaint();
+                });
+            }
+            CoursesAction::FinalizeAssignmentSubmission(assign_id) => {
+                self.courses_state.uploading_assignment_id = Some(assign_id);
+                let tx = self.tx.clone();
+                let ctx_c = ctx.clone();
+                self.rt.spawn(async move {
+                    let res = client
+                        .submit_assignment_for_grading(assign_id)
+                        .await
+                        .map_err(|e| e.to_string());
+                    let _ = tx.send(AppEvent::AssignmentFinalized {
+                        assign_id,
+                        result: res,
+                    });
+                    ctx_c.request_repaint();
+                });
+            }
+            CoursesAction::LoadForumDiscussions(forum_id) => {
+                let tx = self.tx.clone();
+                let ctx_c = ctx.clone();
+                self.rt.spawn(async move {
+                    let res = client
+                        .get_forum_discussions(forum_id)
+                        .await
+                        .map_err(|e| e.to_string());
+                    let _ = tx.send(AppEvent::ForumDiscussionsLoaded {
+                        forum_id,
+                        result: res,
+                    });
+                    ctx_c.request_repaint();
+                });
+            }
+            CoursesAction::LoadDiscussionPosts(discussion_id) => {
+                let tx = self.tx.clone();
+                let ctx_c = ctx.clone();
+                self.rt.spawn(async move {
+                    let res = client
+                        .get_discussion_posts(discussion_id)
+                        .await
+                        .map_err(|e| e.to_string());
+                    let _ = tx.send(AppEvent::DiscussionPostsLoaded {
+                        discussion_id,
+                        result: res,
+                    });
+                    ctx_c.request_repaint();
+                });
+            }
+            CoursesAction::ReplyToForumPost {
+                discussion_id,
+                post_id,
+                subject,
+                message,
+            } => {
+                let tx = self.tx.clone();
+                let ctx_c = ctx.clone();
+                self.rt.spawn(async move {
+                    let res = client
+                        .reply_to_forum_post(post_id, &subject, &message)
+                        .await
+                        .map_err(|e| e.to_string());
+                    let _ = tx.send(AppEvent::ForumReplySent {
+                        discussion_id,
+                        result: res,
+                    });
+                    ctx_c.request_repaint();
+                });
+            }
+        }
+    }
+}
+
+impl eframe::App for MoodleDesktopApp {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if ctx.input(|i| i.viewport().close_requested())
+            && self.settings.close_to_tray
+            && !self.allow_quit
+            && self.tray.is_some()
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            info!("Window hidden to system tray");
+        }
+
+        self.handle_tray_events(ctx);
+        self.drain_events(ctx);
+
+        if self.active_account.is_some()
+            && self.last_poll_at.elapsed()
+                >= Duration::from_secs(self.settings.poll_interval_secs.max(15))
+        {
+            self.sync_all(ctx, true);
+        }
+
+        if let Some(t) = &self.toast {
+            if Instant::now() >= t.expires_at {
+                self.toast = None;
+            }
+        }
+
+        let pal = apply_moodle_theme(ctx, self.settings.dark_mode);
+
+        if let Some(toast) = &self.toast {
+            egui::TopBottomPanel::bottom("toast_bar")
+                .frame(
+                    egui::Frame::NONE
+                        .fill(if toast.is_error {
+                            MOODLE_RED
+                        } else {
+                            MOODLE_GREEN
+                        })
+                        .inner_margin(egui::Margin::symmetric(16, 8)),
+                )
+                .show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(&toast.text).color(Color32::WHITE).strong());
+                    });
+                });
+        }
+
+        match self.screen {
+            AppScreen::SiteSelector => {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::NONE.fill(pal.bg_canvas))
+                    .show(ctx, |ui| {
+                        let can_cancel = self.active_account.is_some();
+                        if let Some(act) = render_site_selector(
+                            ui,
+                            &pal,
+                            Some(&self.logo_texture),
+                            &mut self.site_selector_state,
+                            &self.recent_sites,
+                            &self.saved_accounts,
+                            can_cancel,
+                        ) {
+                            self.handle_site_selector_action(act, ctx);
+                        }
+                    });
+            }
+            AppScreen::Workspace => {
+                egui::SidePanel::left("moodle_nav_rail")
+                    .resizable(false)
+                    .exact_width(214.0)
+                    .frame(
+                        egui::Frame::NONE
+                            .fill(pal.bg_sidebar)
+                            .stroke(egui::Stroke::new(1.0_f32, pal.border))
+                            .inner_margin(egui::Margin::same(10)),
+                    )
+                    .show(ctx, |ui| {
+                        if let Some(act) = SidebarView::render(
+                            ui,
+                            &pal,
+                            &self.logo_texture,
+                            self.active_account.as_ref(),
+                            self.active_tab,
+                            self.workspace.unread_notifications,
+                            self.workspace.unread_messages_count(),
+                            self.settings.notifications_enabled,
+                        ) {
+                            match act {
+                                SidebarAction::SelectTab(tab) => self.active_tab = tab,
+                                SidebarAction::SwitchEnvironment => {
+                                    self.site_selector_state.verified_site = None;
+                                    self.site_selector_state.error_message = None;
+                                    self.screen = AppScreen::SiteSelector;
+                                }
+                            }
+                        }
+                    });
+
+                egui::CentralPanel::default()
+                    .frame(
+                        egui::Frame::NONE
+                            .fill(pal.bg_canvas)
+                            .inner_margin(egui::Margin::symmetric(18, 14)),
+                    )
+                    .show(ctx, |ui| match self.active_tab {
+                        NavTab::Home => {
+                            let unread_msg = self.workspace.unread_messages_count();
+                            if let Some(act) = render_home(
+                                ui,
+                                &pal,
+                                &self.workspace.site_info,
+                                &self.workspace.recent_courses,
+                                &self.workspace.courses,
+                                &self.workspace.timeline_events,
+                                &self.workspace.notifications,
+                                self.workspace.unread_notifications,
+                                unread_msg,
+                                &mut self.timeline_filter,
+                                self.is_syncing,
+                            ) {
+                                match act {
+                                    HomeAction::OpenCourse(cid) => {
+                                        self.active_tab = NavTab::Courses;
+                                        self.handle_courses_action(
+                                            CoursesAction::SelectCourse(cid),
+                                            ctx,
+                                        );
+                                    }
+                                    HomeAction::OpenNotifications => {
+                                        self.active_tab = NavTab::Notifications;
+                                    }
+                                    HomeAction::OpenMessages => {
+                                        self.active_tab = NavTab::Messages;
+                                    }
+                                    HomeAction::OpenCoursesTab => {
+                                        self.active_tab = NavTab::Courses;
+                                    }
+                                    HomeAction::RefreshAll => self.sync_all(ctx, false),
+                                }
+                            }
+                        }
+                        NavTab::Courses => {
+                            let site_url = self
+                                .active_account
+                                .as_ref()
+                                .map(|a| a.site_url.clone())
+                                .unwrap_or_default();
+                            let uid = self
+                                .active_account
+                                .as_ref()
+                                .map(|a| a.user_id)
+                                .unwrap_or(0);
+                            if let Some(act) = render_courses_view(
+                                ui,
+                                &pal,
+                                &site_url,
+                                uid,
+                                &mut self.courses_state,
+                                &self.workspace.courses,
+                                &self.workspace.course_sections,
+                                &self.workspace.course_assignments,
+                                &self.workspace.assignment_statuses,
+                                &self.workspace.course_forums,
+                                &self.workspace.forum_discussions,
+                                &self.workspace.discussion_posts,
+                                &self.workspace.course_grades,
+                                &self.workspace.course_pages,
+                                &self.workspace.course_quizzes,
+                                &self.workspace.activity_details,
+                                &self.workspace.timeline_events,
+                                self.loading_course,
+                            ) {
+                                self.handle_courses_action(act, ctx);
+                            }
+                        }
+                        NavTab::Calendar => {
+                            if let Some(act) = render_calendar_view(
+                                ui,
+                                &pal,
+                                &mut self.calendar_state,
+                                &self.workspace.timeline_events,
+                            ) {
+                                match act {
+                                    CalendarAction::OpenCourse(cid) => {
+                                        self.active_tab = NavTab::Courses;
+                                        self.handle_courses_action(
+                                            CoursesAction::SelectCourse(cid),
+                                            ctx,
+                                        );
+                                    }
+                                    CalendarAction::Refresh => self.sync_all(ctx, false),
+                                }
+                            }
+                        }
+                        NavTab::Notifications => {
+                            if let Some(act) = render_notifications_view(
+                                ui,
+                                &pal,
+                                &mut self.notifications_state,
+                                &self.workspace.notifications,
+                                &self.workspace.courses,
+                                &self.workspace.course_sections,
+                                self.workspace.unread_notifications,
+                                self.loading_notifications,
+                            ) {
+                                match act {
+                                    NotificationsAction::Refresh => {
+                                        self.fetch_notifications(ctx, false);
+                                    }
+                                    NotificationsAction::OpenNotification {
+                                        notification_id,
+                                        course_id,
+                                        open_assignments,
+                                        fallback_url,
+                                    } => {
+                                        if let Some(cid) = course_id {
+                                            self.active_tab = NavTab::Courses;
+                                            self.handle_courses_action(
+                                                CoursesAction::SelectCourse(cid),
+                                                ctx,
+                                            );
+                                            if open_assignments {
+                                                self.courses_state.detail_tab = Some(
+                                                    crate::ui::courses::CourseDetailTab::Assignments,
+                                                );
+                                            }
+                                        } else if let Some(url) = fallback_url {
+                                            let _ = open::that(url);
+                                        }
+                                        // Mark as read on click
+                                        if let Some(client) = self.client.clone() {
+                                            let tx = self.tx.clone();
+                                            let ctx_c = ctx.clone();
+                                            self.rt.spawn(async move {
+                                                let res = client
+                                                    .mark_notification_read(notification_id)
+                                                    .await
+                                                    .map_err(|e| e.to_string());
+                                                let _ =
+                                                    tx.send(AppEvent::NotificationMarkedRead(res));
+                                                ctx_c.request_repaint();
+                                            });
+                                        }
+                                    }
+                                    NotificationsAction::MarkRead(nid) => {
+                                        if let Some(client) = self.client.clone() {
+                                            let tx = self.tx.clone();
+                                            let ctx_c = ctx.clone();
+                                            self.rt.spawn(async move {
+                                                let res = client
+                                                    .mark_notification_read(nid)
+                                                    .await
+                                                    .map_err(|e| e.to_string());
+                                                let _ =
+                                                    tx.send(AppEvent::NotificationMarkedRead(res));
+                                                ctx_c.request_repaint();
+                                            });
+                                        }
+                                    }
+                                    NotificationsAction::MarkAllRead => {
+                                        if let (Some(client), Some(acc)) =
+                                            (self.client.clone(), self.active_account.clone())
+                                        {
+                                            let tx = self.tx.clone();
+                                            let ctx_c = ctx.clone();
+                                            self.rt.spawn(async move {
+                                                let res = client
+                                                    .mark_all_notifications_read(acc.user_id)
+                                                    .await
+                                                    .map_err(|e| e.to_string());
+                                                let _ =
+                                                    tx.send(AppEvent::NotificationMarkedRead(res));
+                                                ctx_c.request_repaint();
+                                            });
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        NavTab::Messages => {
+                            let uid = self
+                                .active_account
+                                .as_ref()
+                                .map(|a| a.user_id)
+                                .unwrap_or(0);
+                            if let Some(act) = render_messages_view(
+                                ui,
+                                &pal,
+                                uid,
+                                &mut self.messages_state,
+                                &self.workspace.conversations,
+                                &self.workspace.conversation_messages,
+                                self.loading_messages,
+                            ) {
+                                match act {
+                                    MessagesAction::RefreshList => {
+                                        self.fetch_conversations(ctx, false);
+                                    }
+                                    MessagesAction::SelectConversation(cid) => {
+                                        if let (Some(client), Some(acc)) =
+                                            (self.client.clone(), self.active_account.clone())
+                                        {
+                                            let tx = self.tx.clone();
+                                            let ctx_c = ctx.clone();
+                                            self.rt.spawn(async move {
+                                                let res = client
+                                                    .get_conversation_messages(acc.user_id, cid)
+                                                    .await
+                                                    .map_err(|e| e.to_string());
+                                                let _ = tx.send(
+                                                    AppEvent::ConversationMessagesLoaded {
+                                                        conversation_id: cid,
+                                                        result: res,
+                                                    },
+                                                );
+                                                ctx_c.request_repaint();
+                                            });
+                                        }
+                                    }
+                                    MessagesAction::SendMessage {
+                                        conversation_id,
+                                        text,
+                                    } => {
+                                        if let Some(client) = self.client.clone() {
+                                            let tx = self.tx.clone();
+                                            let ctx_c = ctx.clone();
+                                            self.rt.spawn(async move {
+                                                let res = client
+                                                    .send_conversation_message(
+                                                        conversation_id,
+                                                        &text,
+                                                    )
+                                                    .await
+                                                    .map_err(|e| e.to_string());
+                                                let _ = tx.send(AppEvent::MessageSent {
+                                                    conversation_id,
+                                                    result: res,
+                                                });
+                                                ctx_c.request_repaint();
+                                            });
+                                        }
+                                    }
+                                    MessagesAction::MarkConversationRead(cid) => {
+                                        if let (Some(client), Some(acc)) =
+                                            (self.client.clone(), self.active_account.clone())
+                                        {
+                                            let tx = self.tx.clone();
+                                            let ctx_c = ctx.clone();
+                                            self.rt.spawn(async move {
+                                                let _ = client
+                                                    .mark_conversation_read(acc.user_id, cid)
+                                                    .await;
+                                                let res = client
+                                                    .get_conversations(acc.user_id)
+                                                    .await
+                                                    .map_err(|e| e.to_string());
+                                                let _ = tx.send(AppEvent::ConversationsLoaded {
+                                                    result: res,
+                                                    from_background_poll: false,
+                                                });
+                                                ctx_c.request_repaint();
+                                            });
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        NavTab::More => {
+                            if let Some(acc) = self.active_account.clone() {
+                                let os_toasts_ok = self.notifications.os_notifications_enabled();
+                                if let Some(act) = render_more_view(
+                                    ui,
+                                    &pal,
+                                    &self.workspace.site_info,
+                                    &acc,
+                                    &self.saved_accounts,
+                                    &mut self.settings,
+                                    os_toasts_ok,
+                                ) {
+                                    match act {
+                                        MoreAction::SaveSettings => {
+                                            let _ = self.storage.save_settings(&self.settings);
+                                        }
+                                        MoreAction::SendTestNotification => {
+                                            let test_target = self
+                                                .workspace
+                                                .courses
+                                                .first()
+                                                .map(|c| NotificationTarget::Course {
+                                                    course_id: c.id,
+                                                    open_assignments: false,
+                                                })
+                                                .unwrap_or(NotificationTarget::Home);
+                                            match self
+                                                .notifications
+                                                .send_test(&acc.site_name, test_target)
+                                            {
+                                                Ok(()) => self.show_toast(
+                                                    "OS notification sent! Click it to jump straight into your course.",
+                                                    false,
+                                                ),
+                                                Err(e) => self.show_toast(
+                                                    format!("Windows notification error: {e}"),
+                                                    true,
+                                                ),
+                                            }
+                                        }
+                                        MoreAction::SwitchAccount(id) => {
+                                            if let Some(target) = self
+                                                .saved_accounts
+                                                .iter()
+                                                .find(|a| a.id == id)
+                                                .cloned()
+                                            {
+                                                let _ = self.storage.set_active_account(&target.id);
+                                                self.saved_accounts = self
+                                                    .storage
+                                                    .list_accounts()
+                                                    .unwrap_or_default();
+                                                self.activate_account(target, ctx);
+                                            }
+                                        }
+                                        MoreAction::AddNewEnvironment => {
+                                            self.site_selector_state.verified_site = None;
+                                            self.site_selector_state.error_message = None;
+                                            self.screen = AppScreen::SiteSelector;
+                                        }
+                                        MoreAction::OpenDownloadsFolder => {
+                                            let dir = PathBuf::from(&self.settings.download_dir);
+                                            let _ = std::fs::create_dir_all(&dir);
+                                            let _ = open::that(dir);
+                                        }
+                                        MoreAction::ClearCache => {
+                                            let _ = self.storage.clear_cache(&acc.id);
+                                            self.workspace.clear_transient_details();
+                                            self.show_toast("Offline cache cleared.", false);
+                                            self.sync_all(ctx, false);
+                                        }
+                                        MoreAction::SignOut => {
+                                            let _ = self.storage.deactivate_all_accounts();
+                                            self.active_account = None;
+                                            self.client = None;
+                                            self.courses_state.filter = Some(CourseFilter::All);
+                                            self.screen = AppScreen::SiteSelector;
+                                            self.update_tray_status();
+                                        }
+                                        MoreAction::QuitApp => {
+                                            self.allow_quit = true;
+                                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    });
+            }
+        }
+    }
+}
