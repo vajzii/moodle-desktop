@@ -288,14 +288,21 @@ pub fn moodle_logo_badge(ui: &mut Ui, logo: Option<&egui::TextureHandle>, size: 
     }
 }
 
+/// Paints a compact, vertically centered 20px pill badge with exact text centering.
 pub fn pill_badge(ui: &mut Ui, text: &str, bg: Color32, fg: Color32) {
-    Frame::NONE
-        .fill(bg)
-        .corner_radius(CornerRadius::same(6))
-        .inner_margin(Margin::symmetric(7, 2))
-        .show(ui, |ui| {
-            ui.label(RichText::new(text).color(fg).size(11.0).strong());
-        });
+    let font_id = egui::FontId::proportional(11.0);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_string(), font_id, fg);
+    let size = Vec2::new((galley.size().x + 14.0).ceil(), 20.0);
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(6), bg);
+    let text_pos = Pos2::new(
+        rect.center().x - galley.size().x * 0.5,
+        rect.center().y - galley.size().y * 0.5,
+    );
+    ui.painter().galley(text_pos, galley, fg);
 }
 
 /// Renders a modern circular checkbox with a small, cleanly inset checkmark

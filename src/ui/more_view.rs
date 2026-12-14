@@ -127,52 +127,98 @@ fn render_profile_card(
 ) {
     compact_card_frame(pal).show(ui, |ui| {
         ui.set_min_width(ui.available_width());
-        ui.horizontal(|ui| {
-            avatar_circle(
-                ui,
-                &initials_from_name(&active_account.fullname),
-                MOODLE_ORANGE,
-                46.0,
-            );
-            ui.add_space(8.0);
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 2.0;
-                ui.label(
-                    RichText::new(&active_account.fullname)
-                        .size(16.0)
-                        .strong()
-                        .color(pal.text_primary),
+        let row_w = ui.available_width();
+
+        // Top row: avatar + identity on the left, Open Site button cleanly right-aligned
+        ui.allocate_ui_with_layout(
+            egui::Vec2::new(row_w, 46.0),
+            Layout::left_to_right(Align::Center),
+            |ui| {
+                avatar_circle(
+                    ui,
+                    &initials_from_name(&active_account.fullname),
+                    MOODLE_ORANGE,
+                    44.0,
                 );
-                ui.label(
-                    RichText::new(format!(
-                        "@{} · {}",
-                        active_account.username, active_account.site_name
-                    ))
-                    .size(12.5)
-                    .color(pal.text_secondary),
-                );
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(
-                        RichText::new(&active_account.site_url)
-                            .size(11.5)
-                            .color(pal.text_muted),
-                    );
-                    if !site_info.release.is_empty() {
-                        pill_badge(
-                            ui,
-                            &format!("Moodle {}", site_info.release),
-                            Color32::from_rgba_unmultiplied(46, 133, 64, 28),
-                            MOODLE_GREEN,
+                ui.add_space(10.0);
+
+                let text_w = (row_w - 44.0 - 10.0 - 116.0).max(120.0);
+                ui.allocate_ui_with_layout(
+                    egui::Vec2::new(text_w, 44.0),
+                    Layout::top_down(Align::LEFT),
+                    |ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        ui.add_space(2.0);
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(&active_account.fullname)
+                                    .size(16.0)
+                                    .strong()
+                                    .color(pal.text_primary),
+                            )
+                            .truncate(),
                         );
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(format!(
+                                    "@{} · {}",
+                                    active_account.username, active_account.site_name
+                                ))
+                                .size(12.5)
+                                .color(pal.text_secondary),
+                            )
+                            .truncate(),
+                        );
+                    },
+                );
+
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if secondary_icon_button(ui, pal, Icon::ExternalLink, "Open Site").clicked() {
+                        let _ = open::that(&active_account.site_url);
                     }
                 });
-            });
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if secondary_icon_button(ui, pal, Icon::ExternalLink, "Open Site").clicked() {
-                    let _ = open::that(&active_account.site_url);
+            },
+        );
+
+        ui.add_space(8.0);
+        ui.separator();
+        ui.add_space(6.0);
+
+        // Bottom metadata row: site URL on the left, compact Moodle release pill on the right
+        ui.allocate_ui_with_layout(
+            egui::Vec2::new(ui.available_width(), 22.0),
+            Layout::left_to_right(Align::Center),
+            |ui| {
+                ui.label(
+                    RichText::new(&active_account.site_url)
+                        .size(11.5)
+                        .color(pal.text_muted),
+                );
+                if !site_info.release.is_empty() {
+                    let short_release = site_info
+                        .release
+                        .split(" (")
+                        .next()
+                        .unwrap_or(&site_info.release)
+                        .trim();
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let badge_resp = ui.horizontal(|ui| {
+                            pill_badge(
+                                ui,
+                                &format!("Moodle {short_release}"),
+                                Color32::from_rgba_unmultiplied(46, 133, 64, 28),
+                                MOODLE_GREEN,
+                            );
+                        });
+                        if short_release != site_info.release.trim() {
+                            badge_resp
+                                .response
+                                .on_hover_text(format!("Moodle {}", site_info.release));
+                        }
+                    });
                 }
-            });
-        });
+            },
+        );
     });
 }
 
@@ -186,22 +232,26 @@ fn render_accounts_card(
 
     compact_card_frame(pal).show(ui, |ui| {
         ui.set_min_width(ui.available_width());
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new("Moodle Environments & Accounts")
-                    .size(14.5)
-                    .strong()
-                    .color(pal.text_primary),
-            );
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if primary_icon_button(ui, Icon::Plus, "Connect Site").clicked() {
-                    action = Some(MoreAction::AddNewEnvironment);
-                }
-            });
-        });
-        ui.add_space(8.0);
+        ui.allocate_ui_with_layout(
+            egui::Vec2::new(ui.available_width(), 30.0),
+            Layout::left_to_right(Align::Center),
+            |ui| {
+                ui.label(
+                    RichText::new("Moodle Environments & Accounts")
+                        .size(14.5)
+                        .strong()
+                        .color(pal.text_primary),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if primary_icon_button(ui, Icon::Plus, "Connect Site").clicked() {
+                        action = Some(MoreAction::AddNewEnvironment);
+                    }
+                });
+            },
+        );
+        ui.add_space(10.0);
 
-        for acc in all_accounts {
+        for (idx, acc) in all_accounts.iter().enumerate() {
             let is_curr = acc.id == active_account.id;
             Frame::NONE
                 .fill(if is_curr {
@@ -218,39 +268,70 @@ fn render_accounts_card(
                     },
                 ))
                 .corner_radius(CornerRadius::same(8))
-                .inner_margin(Margin::symmetric(12, 8))
+                .inner_margin(Margin::symmetric(12, 10))
                 .show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        ui.vertical(|ui| {
-                            ui.spacing_mut().item_spacing.y = 2.0;
-                            ui.horizontal(|ui| {
-                                ui.label(
-                                    RichText::new(&acc.site_name)
-                                        .size(13.0)
-                                        .strong()
-                                        .color(pal.text_primary),
-                                );
-                                if is_curr {
-                                    pill_badge(ui, "ACTIVE", MOODLE_ORANGE, Color32::WHITE);
-                                }
-                            });
-                            ui.label(
-                                RichText::new(format!("{} · {}", acc.fullname, acc.site_url))
-                                    .size(11.5)
-                                    .color(pal.text_muted),
+                    let inner_w = ui.available_width();
+                    ui.allocate_ui_with_layout(
+                        egui::Vec2::new(inner_w, 38.0),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            let info_w = if is_curr {
+                                inner_w
+                            } else {
+                                (inner_w - 86.0).max(140.0)
+                            };
+                            ui.allocate_ui_with_layout(
+                                egui::Vec2::new(info_w, 38.0),
+                                Layout::top_down(Align::LEFT),
+                                |ui| {
+                                    ui.spacing_mut().item_spacing.y = 3.0;
+                                    ui.allocate_ui_with_layout(
+                                        egui::Vec2::new(info_w, 20.0),
+                                        Layout::left_to_right(Align::Center),
+                                        |ui| {
+                                            ui.label(
+                                                RichText::new(&acc.site_name)
+                                                    .size(13.5)
+                                                    .strong()
+                                                    .color(pal.text_primary),
+                                            );
+                                            if is_curr {
+                                                pill_badge(
+                                                    ui,
+                                                    "ACTIVE",
+                                                    MOODLE_ORANGE,
+                                                    Color32::WHITE,
+                                                );
+                                            }
+                                        },
+                                    );
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(format!(
+                                                "{} · {}",
+                                                acc.fullname, acc.site_url
+                                            ))
+                                            .size(11.5)
+                                            .color(pal.text_muted),
+                                        )
+                                        .truncate(),
+                                    );
+                                },
                             );
-                        });
-                        if !is_curr {
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if ui.add(secondary_button("Switch", pal)).clicked() {
-                                    action = Some(MoreAction::SwitchAccount(acc.id.clone()));
-                                }
-                            });
-                        }
-                    });
+                            if !is_curr {
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if ui.add(secondary_button("Switch", pal)).clicked() {
+                                        action = Some(MoreAction::SwitchAccount(acc.id.clone()));
+                                    }
+                                });
+                            }
+                        },
+                    );
                 });
-            ui.add_space(5.0);
+            if idx + 1 < all_accounts.len() {
+                ui.add_space(6.0);
+            }
         }
     });
 
