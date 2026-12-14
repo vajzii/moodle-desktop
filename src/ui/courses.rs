@@ -11,7 +11,9 @@ use crate::api::{
     ForumDiscussion, ForumPost, GradeItem, MobilePluginContent, PageModule, QuizModule,
     SubmissionStatusResponse,
 };
-use crate::core::html::{decode_moodle_text, parse_mobile_template_blocks, HtmlBlock};
+use crate::core::html::{
+    decode_moodle_text, format_moodle_status, parse_mobile_template_blocks, HtmlBlock,
+};
 
 use super::icons::{paint_icon, paint_icon_in_rect, Icon};
 use super::quiz_view::{
@@ -1441,7 +1443,9 @@ fn render_module_row(
                                                                     );
                                                                     pill_badge(
                                                                         ui,
-                                                                        &att.state,
+                                                                        &format_moodle_status(
+                                                                            &att.state,
+                                                                        ),
                                                                         if att.state == "inprogress"
                                                                         {
                                                                             pal.orange_soft
@@ -2193,14 +2197,14 @@ fn render_assignment_card(
                         };
                         pill_badge(
                             ui,
-                            sub_status,
+                            &format_moodle_status(sub_status),
                             Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), 28),
                             col,
                         );
                         ui.label(
                             RichText::new(format!(
                                 "Grading: {}",
-                                decode_moodle_text(&attempt.gradingstatus)
+                                format_moodle_status(&attempt.gradingstatus)
                             ))
                             .size(12.0)
                             .color(pal.text_muted),

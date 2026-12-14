@@ -8,7 +8,7 @@ use egui::{Align, Color32, ComboBox, CornerRadius, Frame, Layout, Margin, RichTe
 use crate::api::{
     QuizAccessInfo, QuizAttempt, QuizAttemptReviewResponse, QuizModule, QuizQuestion,
 };
-use crate::core::html::decode_moodle_text;
+use crate::core::html::{decode_moodle_text, format_moodle_status};
 use crate::core::quiz_parser::{
     collect_question_submission_data, parse_quiz_question_html, ParsedQuizQuestion, QuizInputKind,
 };
@@ -594,7 +594,7 @@ pub fn render_quiz_review(
                 ui.horizontal_wrapped(|ui| {
                     pill_badge(
                         ui,
-                        &format!("State: {}", session.review.attempt.state),
+                        &format!("State: {}", format_moodle_status(&session.review.attempt.state)),
                         pal.bg_subtle,
                         pal.text_secondary,
                     );

@@ -371,9 +371,53 @@ fn walk_mobile_template(el: scraper::ElementRef<'_>, out: &mut Vec<HtmlBlock>) {
     }
 }
 
+/// Converts raw Moodle API status tokens (e.g. `notgraded`, `inprogress`, `readyforreview`)
+/// into clean, properly spaced human-readable labels.
+pub fn format_moodle_status(raw: &str) -> String {
+    let cleaned = decode_moodle_text(raw);
+    let key = cleaned.trim().to_ascii_lowercase();
+    match key.as_str() {
+        "notgraded" => "Not graded".to_string(),
+        "graded" => "Graded".to_string(),
+        "gradedfollowupsubmit" => "Graded (follow-up submitted)".to_string(),
+        "notmarked" => "Not marked".to_string(),
+        "inmarking" => "In marking".to_string(),
+        "readyforreview" => "Ready for review".to_string(),
+        "inreview" => "In review".to_string(),
+        "readyforrelease" => "Ready for release".to_string(),
+        "released" => "Released".to_string(),
+        "submitted" => "Submitted".to_string(),
+        "draft" => "Draft".to_string(),
+        "new" => "No submission".to_string(),
+        "reopened" => "Reopened".to_string(),
+        "inprogress" => "In progress".to_string(),
+        "finished" => "Finished".to_string(),
+        "overdue" => "Overdue".to_string(),
+        "abandoned" => "Abandoned".to_string(),
+        "" => String::new(),
+        _ => {
+            let spaced = cleaned.replace(['_', '-'], " ");
+            let mut chars = spaced.chars();
+            match chars.next() {
+                Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+                None => String::new(),
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_format_moodle_status() {
+        assert_eq!(format_moodle_status("notgraded"), "Not graded");
+        assert_eq!(format_moodle_status("graded"), "Graded");
+        assert_eq!(format_moodle_status("inprogress"), "In progress");
+        assert_eq!(format_moodle_status("submitted"), "Submitted");
+        assert_eq!(format_moodle_status("new"), "No submission");
+    }
 
     #[test]
     fn test_html_to_plain_text() {
