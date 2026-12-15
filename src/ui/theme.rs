@@ -114,16 +114,25 @@ pub fn apply_moodle_theme(ctx: &egui::Context, dark: bool) -> MoodlePalette {
     visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, pal.text_primary);
     visuals.widgets.noninteractive.corner_radius = CornerRadius::same(8);
 
-    visuals.widgets.inactive.bg_fill = pal.bg_subtle;
+    visuals.widgets.inactive.weak_bg_fill = pal.bg_input;
+    visuals.widgets.inactive.bg_fill = pal.bg_input;
     visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, pal.border);
     visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, pal.text_primary);
     visuals.widgets.inactive.corner_radius = CornerRadius::same(7);
 
+    visuals.widgets.hovered.weak_bg_fill = pal.bg_input;
     visuals.widgets.hovered.bg_fill = pal.bg_card_hover;
     visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, MOODLE_ORANGE);
     visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, pal.text_primary);
     visuals.widgets.hovered.corner_radius = CornerRadius::same(7);
 
+    visuals.widgets.open.weak_bg_fill = pal.bg_input;
+    visuals.widgets.open.bg_fill = pal.bg_input;
+    visuals.widgets.open.bg_stroke = Stroke::new(1.0_f32, MOODLE_ORANGE);
+    visuals.widgets.open.fg_stroke = Stroke::new(1.0_f32, pal.text_primary);
+    visuals.widgets.open.corner_radius = CornerRadius::same(7);
+
+    visuals.widgets.active.weak_bg_fill = MOODLE_ORANGE;
     visuals.widgets.active.bg_fill = MOODLE_ORANGE;
     visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, Color32::WHITE);
     visuals.widgets.active.corner_radius = CornerRadius::same(7);
