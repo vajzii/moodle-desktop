@@ -275,6 +275,8 @@ jobs:
             | **Linux (ARM64)** | `moodle-desktop-linux-arm64.deb` *(Debian / Ubuntu ARM64)* | `moodle-desktop-linux-arm64-installer.tar.gz` *(Interactive `install.sh`)* |
 
             All release assets include SHA-256 checksums in `SHA256SUMS.txt`, automatically verified by the built-in auto-updater.
+
+            > **macOS Gatekeeper Notice:** Because community builds are not notarized with a paid Apple Developer ID, macOS may show *"Apple could not verify ... is free of malware"*. To open the installer: double-click the `.pkg` (click **Done**), then go to **System Settings → Privacy & Security → Security → Open Anyway** — or run `xattr -d com.apple.quarantine ~/Downloads/moodle-desktop-macos-universal-installer.pkg` in Terminal (and `xattr -cr "/Applications/Moodle.app"` if prompted on first launch).
           files: dist/*
 
   release-nightly:
@@ -338,4 +340,6 @@ jobs:
             | **Linux (ARM64)** | `moodle-desktop-linux-arm64.deb` | `moodle-desktop-linux-arm64-installer.tar.gz` |
 
             SHA-256 checksums are included in `SHA256SUMS.txt` and verified automatically by the in-app updater.
+
+            > **macOS Gatekeeper Notice:** Because community builds are not notarized with a paid Apple Developer ID, macOS may show *"Apple could not verify ... is free of malware"*. To open the installer: double-click the `.pkg` (click **Done**), then go to **System Settings → Privacy & Security → Security → Open Anyway** — or run `xattr -d com.apple.quarantine ~/Downloads/moodle-desktop-macos-universal-installer.pkg` in Terminal (and `xattr -cr "/Applications/Moodle.app"` if prompted on first launch).
           files: dist/*
