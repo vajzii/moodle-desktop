@@ -10,6 +10,14 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref == 'refs/heads/main' }}
+
+env:
+  MOODLE_BUILD_CHANNEL: ${{ startsWith(github.ref, 'refs/tags/v') && 'official' || 'nightly' }}
+  MOODLE_BUILD_SHA: ${{ github.sha }}
+
 jobs:
   build-windows:
     name: Build Windows x64 (Setup + Portable)
@@ -44,7 +52,9 @@ jobs:
           WINDOWS_CERT_PFX_BASE64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
           WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
         run: |
-          $version = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME.TrimStart("v") } else { "1.0.0" }
+          $cargoVer = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches.Groups[1].Value
+          $shortSha = $env:GITHUB_SHA.Substring(0, 7)
+          $version = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME.TrimStart("v") } else { "$cargoVer-nightly.$shortSha" }
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           $binPath = "target\x86_64-pc-windows-msvc\release\moodle-desktop.exe"
 
@@ -137,8 +147,9 @@ jobs:
           APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
+          CARGO_VER="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n1)"
           VERSION="${GITHUB_REF_NAME#v}"
-          if [ "${GITHUB_REF_TYPE}" != "tag" ]; then VERSION="1.0.0"; fi
+          if [ "${GITHUB_REF_TYPE}" != "tag" ]; then VERSION="${CARGO_VER}"; fi
           bash installer/macos/package.sh "${VERSION}" "target/universal-apple-darwin/release/moodle-desktop" "dist" "universal"
           ls -lh dist
 
@@ -196,8 +207,13 @@ jobs:
 
       - name: Package Linux .deb & Cross-Distro Installer
         run: |
-          VERSION="${GITHUB_REF_NAME#v}"
-          if [ "${GITHUB_REF_TYPE}" != "tag" ]; then VERSION="1.0.0"; fi
+          CARGO_VER="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n1)"
+          SHORT_SHA="${GITHUB_SHA:0:7}"
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+          else
+            VERSION="${CARGO_VER}~nightly.${SHORT_SHA}"
+          fi
           bash installer/linux/package.sh "${VERSION}" "target/${{ matrix.target }}/release/moodle-desktop" "dist" "${{ matrix.arch_label }}"
           ls -lh dist
 
@@ -220,8 +236,8 @@ jobs:
           name: linux-installers-${{ matrix.arch_label }}
           path: dist/*
 
-  release:
-    name: Publish GitHub Release + SHA-256 Checksums
+  release-official:
+    name: Publish Official Release + SHA-256 Checksums
     needs: [build-windows, build-macos, build-linux]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
@@ -238,12 +254,16 @@ jobs:
           sha256sum moodle-desktop-* > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
-      - name: Create GitHub Release
+      - name: Create Official GitHub Release
         uses: softprops/action-gh-release@v2
         with:
+          prerelease: false
+          make_latest: true
           generate_release_notes: true
           body: |
             > **Disclaimer:** Unofficial, community-built pure-Rust desktop client for Moodle. Not affiliated with or endorsed by Moodle Pty Ltd (Moodle HQ).
+
+            **Release Track:** Official (Stable)
 
             ### Installers & Downloads
 
@@ -255,4 +275,67 @@ jobs:
             | **Linux (ARM64)** | `moodle-desktop-linux-arm64.deb` *(Debian / Ubuntu ARM64)* | `moodle-desktop-linux-arm64-installer.tar.gz` *(Interactive `install.sh`)* |
 
             All release assets include SHA-256 checksums in `SHA256SUMS.txt`, automatically verified by the built-in auto-updater.
+          files: dist/*
+
+  release-nightly:
+    name: Update Rolling Nightly Release (Every Commit)
+    needs: [build-windows, build-macos, build-linux]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Move rolling nightly tag to latest main commit
+        id: meta
+        run: |
+          SHORT_SHA="${GITHUB_SHA:0:7}"
+          COMMIT_MSG="$(git log -1 --pretty=%s)"
+          echo "short_sha=${SHORT_SHA}" >> "${GITHUB_OUTPUT}"
+          echo "commit_msg=${COMMIT_MSG}" >> "${GITHUB_OUTPUT}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -f nightly "${GITHUB_SHA}"
+          git push -f origin nightly
+
+      - name: Download all platform installers
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        run: |
+          cd dist
+          sha256sum moodle-desktop-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Publish rolling Nightly pre-release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: nightly
+          name: Nightly Build (${{ steps.meta.outputs.short_sha }})
+          prerelease: true
+          make_latest: false
+          body: |
+            > **Disclaimer:** Unofficial, community-built pure-Rust desktop client for Moodle. Not affiliated with or endorsed by Moodle Pty Ltd (Moodle HQ).
+
+            **Release Track:** Nightly (automatically rebuilt after every commit on `main`)
+            Commit: `${{ github.sha }}`
+            Latest change: `${{ steps.meta.outputs.commit_msg }}`
+
+            Switch between **Official** and **Nightly** builds anytime inside **More & Settings → Software Updates**.
+
+            ### Installers & Downloads
+
+            | Platform | Installer (Recommended) | Alternative |
+            | --- | --- | --- |
+            | **Windows (x64)** | `moodle-desktop-windows-x64-setup.exe` | `moodle-desktop-windows-x64-portable.exe` |
+            | **macOS (Universal — Apple Silicon + Intel)** | `moodle-desktop-macos-universal-installer.pkg` | `moodle-desktop-macos-universal.dmg` |
+            | **Linux (x64)** | `moodle-desktop-linux-x64.deb` | `moodle-desktop-linux-x64-installer.tar.gz` |
+            | **Linux (ARM64)** | `moodle-desktop-linux-arm64.deb` | `moodle-desktop-linux-arm64-installer.tar.gz` |
+
+            SHA-256 checksums are included in `SHA256SUMS.txt` and verified automatically by the in-app updater.
           files: dist/*
