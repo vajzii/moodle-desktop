@@ -1779,6 +1779,41 @@ impl eframe::App for MoodleDesktopApp {
 
         let pal = apply_moodle_theme(ctx, self.settings.dark_mode);
 
+        // Auto-scroll vertical content smoothly when drag-selecting text near the top/bottom edge.
+        let is_selecting_text = egui::text_selection::LabelSelectionState::load(ctx).has_selection()
+            || ctx.wants_keyboard_input();
+        if is_selecting_text {
+            let auto_scroll_y = ctx.input(|i| {
+                if !i.pointer.primary_down() {
+                    return 0.0_f32;
+                }
+                let Some(pos) = i.pointer.latest_pos() else {
+                    return 0.0_f32;
+                };
+                let rect = i.screen_rect();
+                // Avoid triggering while dragging the window scrollbar on the far right edge
+                if pos.x >= rect.right() - 18.0 {
+                    return 0.0_f32;
+                }
+                let edge = 56.0_f32;
+                if pos.y > rect.bottom() - edge {
+                    let factor = ((pos.y - (rect.bottom() - edge)) / edge).clamp(0.0, 2.0);
+                    -(4.0 + factor * 14.0)
+                } else if pos.y < rect.top() + edge {
+                    let factor = (((rect.top() + edge) - pos.y) / edge).clamp(0.0, 2.0);
+                    4.0 + factor * 14.0
+                } else {
+                    0.0_f32
+                }
+            });
+            if auto_scroll_y.abs() > 0.01 {
+                ctx.input_mut(|i| {
+                    i.smooth_scroll_delta.y += auto_scroll_y;
+                });
+                ctx.request_repaint();
+            }
+        }
+
         // Non-intrusive top update notification strip when a newer GitHub release is available
         if !self.update_banner_dismissed {
             if let UpdateStatus::Available(release) = self.update_status.clone() {

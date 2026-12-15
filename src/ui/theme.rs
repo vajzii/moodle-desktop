@@ -135,6 +135,10 @@ pub fn apply_moodle_theme(ctx: &egui::Context, dark: bool) -> MoodlePalette {
     style.spacing.item_spacing = Vec2::new(8.0, 6.0);
     style.spacing.button_padding = Vec2::new(10.0, 5.0);
     style.spacing.interact_size.y = 28.0;
+    // Allow Shift+scroll (touchpad or wheel) to scroll vertical-only ScrollAreas while selecting text,
+    // and ensure text labels across all views remain selectable for copying.
+    style.always_scroll_the_only_direction = true;
+    style.interaction.selectable_labels = true;
     ctx.set_style(style);
 
     pal
