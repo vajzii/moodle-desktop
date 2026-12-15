@@ -34,6 +34,14 @@ pub struct UpdateRelease {
     pub checksums_url: Option<String>,
 }
 
+impl UpdateRelease {
+    /// Extracts clean human-readable "What's new" highlights from the GitHub release body,
+    /// filtering out boilerplate disclaimers, download tables, and Gatekeeper notices.
+    pub fn whats_new_items(&self) -> Vec<String> {
+        extract_whats_new_items(&self.body)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct UpdateCheckResult {
     /// Recommended update for the user's currently selected release channel, if any.
@@ -310,6 +318,87 @@ impl UpdateService {
             Ok(())
         }
     }
+}
+
+/// Extracts concise "What's New" bullets from a GitHub Release markdown body while skipping
+/// disclaimers, release-track headers, download tables, checksum notices, and Gatekeeper notes.
+pub fn extract_whats_new_items(body: &str) -> Vec<String> {
+    let mut items = Vec::new();
+    let mut in_downloads_section = false;
+
+    for raw_line in body.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let lower = line.to_ascii_lowercase();
+
+        // Skip blockquotes (disclaimer & macOS Gatekeeper notice) and markdown tables
+        if line.starts_with('>') || line.starts_with('|') {
+            continue;
+        }
+
+        // Track headings so we skip boilerplate sections like "Installers & Downloads"
+        if line.starts_with('#') {
+            in_downloads_section =
+                lower.contains("installer") || lower.contains("download");
+            continue;
+        }
+        if in_downloads_section {
+            continue;
+        }
+
+        // Skip boilerplate metadata lines
+        if lower.starts_with("**release track")
+            || lower.starts_with("commit:")
+            || lower.starts_with("**full changelog")
+            || lower.starts_with("all release assets")
+            || lower.starts_with("sha-256 checksums")
+            || lower.starts_with("switch between")
+        {
+            continue;
+        }
+
+        // Handle Nightly's `Latest change: ...` line
+        if let Some(rest) = line
+            .strip_prefix("Latest change:")
+            .or_else(|| line.strip_prefix("**Latest change:**"))
+        {
+            let clean = clean_markdown_bullet(rest);
+            if !clean.is_empty() && !items.contains(&clean) {
+                items.push(clean);
+            }
+            continue;
+        }
+
+        // Collect bullet items (`- ...` or `* ...`)
+        if let Some(rest) = line
+            .strip_prefix("- ")
+            .or_else(|| line.strip_prefix("* "))
+        {
+            let clean = clean_markdown_bullet(rest);
+            if !clean.is_empty() && !items.contains(&clean) {
+                items.push(clean);
+                if items.len() >= 5 {
+                    break;
+                }
+            }
+        }
+    }
+
+    items
+}
+
+fn clean_markdown_bullet(raw: &str) -> String {
+    let mut text = raw.trim().trim_matches('`').to_string();
+    // Strip GitHub auto-generated " by @author in https://..." suffix
+    if let Some(idx) = text.find(" by @") {
+        text.truncate(idx);
+    }
+    // Strip markdown bold/code formatting while keeping readable text
+    text = text.replace("**", "").replace('`', "");
+    // Collapse any extra whitespace
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// Evaluates whether an update should be recommended for the selected channel.
@@ -719,5 +808,36 @@ mod tests {
             parse_sha256_for_file(sums, "moodle-desktop-windows-x64-setup.exe").as_deref(),
             Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
         );
+    }
+
+    #[test]
+    fn test_extract_whats_new_skips_disclaimer_and_tables() {
+        let body = r#"
+> **Disclaimer:** Unofficial, community-built pure-Rust desktop client for Moodle.
+
+**Release Track:** Official (Stable)
+
+### What's New
+- **In-App Notification Deep-Linking**: Click "Go to activity" directly inside the app.
+- **Scroll While Copying**: Shift+scroll and edge auto-scrolling now work smoothly.
+
+### Installers & Downloads
+| Platform | Installer |
+| --- | --- |
+| Windows | `moodle-desktop-windows-x64-setup.exe` |
+
+> **macOS Gatekeeper Notice:** Not notarized.
+
+## What's Changed
+* fix(ui): polish settings layout by @vajzii in https://github.com/vajzii/moodle-desktop/pull/1
+**Full Changelog**: https://github.com/vajzii/moodle-desktop/compare/v1.0.0...v1.1.1
+"#;
+        let items = extract_whats_new_items(body);
+        assert_eq!(items.len(), 3);
+        assert!(items[0].starts_with("In-App Notification Deep-Linking:"));
+        assert!(items[1].starts_with("Scroll While Copying:"));
+        assert_eq!(items[2], "fix(ui): polish settings layout");
+        assert!(items.iter().all(|s| !s.contains("Disclaimer")));
+        assert!(items.iter().all(|s| !s.contains("Gatekeeper")));
     }
 }

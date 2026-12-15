@@ -54,7 +54,7 @@ pub fn render_more_view(
         ui.add_space(12.0);
 
         let avail = ui.available_width();
-        if avail >= 820.0 {
+        if avail >= 920.0 {
             ui.columns(2, |cols| {
                 // Left column: Profile + Moodle Environments + Software Updates
                 render_profile_card(&mut cols[0], pal, site_info, active_account);
@@ -648,8 +648,8 @@ fn render_updates_card(
         );
         ui.add_space(10.0);
 
-        // Release channel selector (Official vs Nightly)
-        ui.horizontal(|ui| {
+        // Release channel selector (Official vs Nightly) — wraps cleanly on narrower windows
+        ui.horizontal_wrapped(|ui| {
             ui.label(
                 RichText::new("Release track:")
                     .size(12.0)
@@ -696,16 +696,19 @@ fn render_updates_card(
 
         match update_status {
             UpdateStatus::Idle => {
-                ui.label(
-                    RichText::new(
-                        "Official releases ship on demand · Nightly updates after every commit · SHA-256 verified",
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(
+                            "Official releases ship on demand · Nightly updates after every commit · SHA-256 verified",
+                        )
+                        .size(11.5)
+                        .color(pal.text_muted),
                     )
-                    .size(11.5)
-                    .color(pal.text_muted),
+                    .wrap(),
                 );
             }
             UpdateStatus::Checking => {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.spinner();
                     ui.label(
                         RichText::new("Fetching Official & Nightly releases from GitHub...")
@@ -730,7 +733,7 @@ fn render_updates_card(
                     .inner_margin(Margin::symmetric(12, 10))
                     .show(ui, |ui| {
                         ui.set_min_width(ui.available_width());
-                        ui.horizontal(|ui| {
+                        ui.horizontal_wrapped(|ui| {
                             ui.label(
                                 RichText::new(format!("Update available: {}", rel.display_name))
                                     .size(13.0)
@@ -751,25 +754,31 @@ fn render_updates_card(
                                 }
                             }
                         });
-                        if !rel.body.trim().is_empty() {
-                            ui.add_space(4.0);
-                            let preview: String = rel
-                                .body
-                                .lines()
-                                .filter(|l| !l.trim().is_empty() && !l.trim().starts_with('|'))
-                                .take(3)
-                                .collect::<Vec<_>>()
-                                .join("\n");
-                            if !preview.is_empty() {
-                                ui.label(
-                                    RichText::new(preview)
-                                        .size(11.5)
-                                        .color(pal.text_secondary),
+
+                        let highlights = rel.whats_new_items();
+                        if !highlights.is_empty() {
+                            ui.add_space(6.0);
+                            ui.label(
+                                RichText::new("What's new:")
+                                    .size(11.5)
+                                    .strong()
+                                    .color(pal.text_primary),
+                            );
+                            ui.add_space(2.0);
+                            for item in highlights {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(format!("• {item}"))
+                                            .size(11.5)
+                                            .color(pal.text_secondary),
+                                    )
+                                    .wrap(),
                                 );
                             }
                         }
+
                         ui.add_space(8.0);
-                        ui.horizontal(|ui| {
+                        ui.horizontal_wrapped(|ui| {
                             if rel.installer_asset.is_some()
                                 && primary_icon_button(ui, Icon::Download, "Download & Install")
                                     .clicked()
@@ -791,16 +800,37 @@ fn render_updates_card(
                     });
             }
             UpdateStatus::Downloading { version, filename } => {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.label(
-                        RichText::new(format!(
-                            "Downloading {version} ({filename}) & verifying SHA-256..."
-                        ))
-                        .size(12.0)
-                        .color(MOODLE_BLUE),
-                    );
-                });
+                Frame::NONE
+                    .fill(Color32::from_rgba_unmultiplied(15, 108, 191, 18))
+                    .stroke(Stroke::new(1.0_f32, MOODLE_BLUE))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(Margin::symmetric(10, 8))
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 2.0;
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(format!("Downloading {version}..."))
+                                            .size(12.0)
+                                            .strong()
+                                            .color(MOODLE_BLUE),
+                                    )
+                                    .wrap(),
+                                );
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(format!("{filename} · SHA-256 verified"))
+                                            .size(11.0)
+                                            .color(pal.text_secondary),
+                                    )
+                                    .wrap(),
+                                );
+                            });
+                        });
+                    });
             }
             UpdateStatus::Downloaded {
                 version,
@@ -814,7 +844,7 @@ fn render_updates_card(
                     .inner_margin(Margin::symmetric(12, 10))
                     .show(ui, |ui| {
                         ui.set_min_width(ui.available_width());
-                        ui.horizontal(|ui| {
+                        ui.horizontal_wrapped(|ui| {
                             ui.label(
                                 RichText::new(format!("{version} ready to install"))
                                     .size(12.5)
@@ -838,7 +868,7 @@ fn render_updates_card(
                     });
             }
             UpdateStatus::Error(err) => {
-                ui.label(RichText::new(err).size(11.5).color(MOODLE_RED));
+                ui.add(egui::Label::new(RichText::new(err).size(11.5).color(MOODLE_RED)).wrap());
             }
         }
 
