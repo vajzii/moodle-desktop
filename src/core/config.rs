@@ -33,6 +33,25 @@ fn default_true() -> bool {
     true
 }
 
+/// Update release track selectable in Settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ReleaseChannel {
+    /// Stable tagged releases (`vX.Y.Z`) published intentionally.
+    #[default]
+    Official,
+    /// Rolling pre-release builds updated automatically after every commit to `main`.
+    Nightly,
+}
+
+impl ReleaseChannel {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Official => "Official (Stable)",
+            Self::Nightly => "Nightly (Every Commit)",
+        }
+    }
+}
+
 /// User-configurable application preferences.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppSettings {
@@ -47,6 +66,8 @@ pub struct AppSettings {
     pub auto_check_updates: bool,
     #[serde(default)]
     pub start_on_login: bool,
+    #[serde(default)]
+    pub update_channel: ReleaseChannel,
 }
 
 impl Default for AppSettings {
@@ -67,6 +88,11 @@ impl Default for AppSettings {
             download_dir,
             auto_check_updates: true,
             start_on_login: false,
+            update_channel: if env!("MOODLE_BUILD_CHANNEL") == "nightly" {
+                ReleaseChannel::Nightly
+            } else {
+                ReleaseChannel::Official
+            },
         }
     }
 }

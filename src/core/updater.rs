@@ -1,4 +1,5 @@
-//! In-app GitHub Releases auto-updater with platform asset matching and SHA-256 verification.
+//! In-app GitHub Releases auto-updater supporting Official (Stable) & Nightly channels,
+//! interactive version selection, platform asset matching, and SHA-256 verification.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -6,9 +7,19 @@ use std::time::Duration;
 use anyhow::{anyhow, Context, Result};
 use serde::Deserialize;
 
+use crate::core::config::ReleaseChannel;
+
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
-const GITHUB_LATEST_RELEASE_URL: &str =
-    "https://api.github.com/repos/vajzii/moodle-desktop/releases/latest";
+pub const BUILD_CHANNEL: &str = env!("MOODLE_BUILD_CHANNEL");
+pub const BUILD_SHA: &str = env!("MOODLE_BUILD_SHA");
+pub const BUILD_VERSION_LABEL: &str = env!("MOODLE_BUILD_VERSION_LABEL");
+
+const GITHUB_RELEASES_URL: &str =
+    "https://api.github.com/repos/vajzii/moodle-desktop/releases?per_page=20";
+
+pub fn is_running_nightly() -> bool {
+    BUILD_CHANNEL == "nightly"
+}
 
 #[derive(Debug, Clone)]
 pub struct ReleaseAsset {
@@ -19,12 +30,24 @@ pub struct ReleaseAsset {
 
 #[derive(Debug, Clone)]
 pub struct UpdateRelease {
+    pub tag_name: String,
     pub version: String,
+    pub display_name: String,
+    pub is_nightly: bool,
+    pub commit_sha: Option<String>,
     pub html_url: String,
     pub body: String,
     pub published_at: String,
     pub installer_asset: Option<ReleaseAsset>,
     pub checksums_url: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct UpdateCheckResult {
+    /// Recommended update for the user's currently selected release channel, if any.
+    pub recommended_update: Option<UpdateRelease>,
+    /// All published non-draft releases (Nightly + Official) available for manual selection.
+    pub available_releases: Vec<UpdateRelease>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -50,6 +73,8 @@ pub enum UpdateStatus {
 struct GithubReleaseDto {
     tag_name: String,
     #[serde(default)]
+    name: String,
+    #[serde(default)]
     html_url: String,
     #[serde(default)]
     body: String,
@@ -71,8 +96,8 @@ struct GithubAssetDto {
     size: u64,
 }
 
-/// Stateless service for checking GitHub Releases, downloading platform installers,
-/// and verifying SHA-256 checksums against `SHA256SUMS.txt`.
+/// Stateless service for querying Official & Nightly GitHub Releases, downloading
+/// platform installers, and verifying SHA-256 checksums against `SHA256SUMS.txt`.
 pub struct UpdateService;
 
 impl UpdateService {
@@ -84,19 +109,22 @@ impl UpdateService {
             .context("Failed to initialize HTTP client for updater")
     }
 
-    /// Queries GitHub Releases for the latest stable release.
-    /// Returns `Ok(Some(release))` if a newer version is available, or `Ok(None)` if up to date.
-    pub async fn check_for_updates() -> Result<Option<UpdateRelease>> {
+    /// Fetches all published GitHub Releases (both Official and Nightly) and determines
+    /// whether a newer release is available for `channel`.
+    pub async fn fetch_releases_and_check(channel: ReleaseChannel) -> Result<UpdateCheckResult> {
         let http = Self::build_http()?;
         let resp = http
-            .get(GITHUB_LATEST_RELEASE_URL)
+            .get(GITHUB_RELEASES_URL)
             .header("Accept", "application/vnd.github+json")
             .send()
             .await
             .context("Could not reach GitHub Releases")?;
 
         if resp.status() == reqwest::StatusCode::NOT_FOUND {
-            return Ok(None);
+            return Ok(UpdateCheckResult {
+                recommended_update: None,
+                available_releases: Vec::new(),
+            });
         }
         if !resp.status().is_success() {
             return Err(anyhow!(
@@ -105,45 +133,81 @@ impl UpdateService {
             ));
         }
 
-        let dto: GithubReleaseDto = resp
+        let dtos: Vec<GithubReleaseDto> = resp
             .json()
             .await
-            .context("Failed to parse GitHub release metadata")?;
+            .context("Failed to parse GitHub releases list")?;
 
-        if dto.draft || dto.prerelease {
-            return Ok(None);
+        let os_tag = current_os_tag();
+        let arch_tag = current_arch_tag();
+        let mut available_releases = Vec::new();
+
+        for dto in dtos {
+            if dto.draft {
+                continue;
+            }
+            let is_nightly = dto.tag_name.eq_ignore_ascii_case("nightly") || dto.prerelease;
+            let commit_sha = extract_commit_sha(&dto.name, &dto.body);
+            let version = if is_nightly {
+                match &commit_sha {
+                    Some(sha) => format!("nightly ({sha})"),
+                    None => "nightly".to_string(),
+                }
+            } else {
+                dto.tag_name.trim_start_matches('v').to_string()
+            };
+            let display_name = if is_nightly {
+                match &commit_sha {
+                    Some(sha) => format!("Nightly · {sha}"),
+                    None => "Nightly (Latest Commit)".to_string(),
+                }
+            } else {
+                format!("v{version} · Official")
+            };
+
+            let assets: Vec<ReleaseAsset> = dto
+                .assets
+                .into_iter()
+                .map(|a| ReleaseAsset {
+                    name: a.name,
+                    browser_download_url: a.browser_download_url,
+                    size: a.size,
+                })
+                .collect();
+
+            let checksums_url = assets
+                .iter()
+                .find(|a| a.name.eq_ignore_ascii_case("SHA256SUMS.txt"))
+                .map(|a| a.browser_download_url.clone());
+
+            let installer_asset = select_platform_asset(&assets, os_tag, arch_tag);
+
+            available_releases.push(UpdateRelease {
+                tag_name: dto.tag_name,
+                version,
+                display_name,
+                is_nightly,
+                commit_sha,
+                html_url: dto.html_url,
+                body: dto.body,
+                published_at: dto.published_at,
+                installer_asset,
+                checksums_url,
+            });
         }
 
-        let latest_version = dto.tag_name.trim_start_matches('v').to_string();
-        if !is_newer_version(CURRENT_VERSION, &latest_version) {
-            return Ok(None);
-        }
+        let recommended_update = evaluate_recommended_update(
+            &available_releases,
+            channel,
+            CURRENT_VERSION,
+            is_running_nightly(),
+            BUILD_SHA,
+        );
 
-        let assets: Vec<ReleaseAsset> = dto
-            .assets
-            .into_iter()
-            .map(|a| ReleaseAsset {
-                name: a.name,
-                browser_download_url: a.browser_download_url,
-                size: a.size,
-            })
-            .collect();
-
-        let checksums_url = assets
-            .iter()
-            .find(|a| a.name.eq_ignore_ascii_case("SHA256SUMS.txt"))
-            .map(|a| a.browser_download_url.clone());
-
-        let installer_asset = select_platform_asset(&assets, current_os_tag(), current_arch_tag());
-
-        Ok(Some(UpdateRelease {
-            version: latest_version,
-            html_url: dto.html_url,
-            body: dto.body,
-            published_at: dto.published_at,
-            installer_asset,
-            checksums_url,
-        }))
+        Ok(UpdateCheckResult {
+            recommended_update,
+            available_releases,
+        })
     }
 
     /// Downloads the matched platform installer into `target_dir` and verifies its SHA-256
@@ -253,6 +317,73 @@ impl UpdateService {
     }
 }
 
+/// Evaluates whether an update should be recommended for the selected channel.
+pub fn evaluate_recommended_update(
+    releases: &[UpdateRelease],
+    selected_channel: ReleaseChannel,
+    current_version: &str,
+    running_nightly: bool,
+    current_sha: &str,
+) -> Option<UpdateRelease> {
+    match selected_channel {
+        ReleaseChannel::Official => {
+            let latest_official = releases.iter().find(|r| !r.is_nightly)?;
+            if running_nightly || is_newer_version(current_version, &latest_official.version) {
+                Some(latest_official.clone())
+            } else {
+                None
+            }
+        }
+        ReleaseChannel::Nightly => {
+            let latest_nightly = releases.iter().find(|r| r.is_nightly)?;
+            if !running_nightly {
+                return Some(latest_nightly.clone());
+            }
+            match &latest_nightly.commit_sha {
+                Some(remote_sha)
+                    if !current_sha.is_empty()
+                        && current_sha != "local"
+                        && remote_sha.eq_ignore_ascii_case(current_sha) =>
+                {
+                    None
+                }
+                _ => Some(latest_nightly.clone()),
+            }
+        }
+    }
+}
+
+/// Extracts a 7-character git commit SHA from a Nightly release's title or body (e.g. `Commit: abc1234`).
+pub fn extract_commit_sha(title: &str, body: &str) -> Option<String> {
+    for line in body.lines() {
+        let trimmed = line.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        if let Some(rest) = lower.strip_prefix("commit:") {
+            let token = rest
+                .trim()
+                .trim_matches('`')
+                .split_whitespace()
+                .next()
+                .unwrap_or("");
+            if token.len() >= 7 && token.chars().all(|c| c.is_ascii_hexdigit()) {
+                return Some(token[..7].to_ascii_lowercase());
+            }
+        }
+    }
+
+    // Fallback: look for `(abcdef1)` inside the release title
+    if let Some(start) = title.rfind('(') {
+        if let Some(end) = title[start + 1..].find(')') {
+            let candidate = title[start + 1..start + 1 + end].trim();
+            if candidate.len() >= 7 && candidate.chars().all(|c| c.is_ascii_hexdigit()) {
+                return Some(candidate[..7].to_ascii_lowercase());
+            }
+        }
+    }
+
+    None
+}
+
 pub fn current_os_tag() -> &'static str {
     if cfg!(target_os = "windows") {
         "windows"
@@ -305,29 +436,43 @@ pub fn select_platform_asset(
     };
 
     match os_tag {
-        "windows" => lower_match(&|n| n.contains("windows") && n.contains(arch_tag) && n.ends_with("setup.exe"))
-            .or_else(|| lower_match(&|n| n.contains("windows") && n.ends_with("setup.exe")))
-            .or_else(|| lower_match(&|n| n.contains("windows") && n.ends_with(".exe"))),
-        "macos" => lower_match(&|n| n.contains("macos") && n.contains("universal") && n.ends_with(".pkg"))
-            .or_else(|| lower_match(&|n| n.contains("macos") && n.contains(arch_tag) && n.ends_with(".pkg")))
-            .or_else(|| lower_match(&|n| n.contains("macos") && n.contains("universal") && n.ends_with(".dmg")))
-            .or_else(|| lower_match(&|n| n.contains("macos") && n.contains(arch_tag) && n.ends_with(".dmg")))
-            .or_else(|| lower_match(&|n| n.contains("macos") && n.ends_with(".pkg"))),
+        "windows" => lower_match(&|n| {
+            n.contains("windows") && n.contains(arch_tag) && n.ends_with("setup.exe")
+        })
+        .or_else(|| lower_match(&|n| n.contains("windows") && n.ends_with("setup.exe")))
+        .or_else(|| lower_match(&|n| n.contains("windows") && n.ends_with(".exe"))),
+        "macos" => lower_match(&|n| {
+            n.contains("macos") && n.contains("universal") && n.ends_with(".pkg")
+        })
+        .or_else(|| {
+            lower_match(&|n| n.contains("macos") && n.contains(arch_tag) && n.ends_with(".pkg"))
+        })
+        .or_else(|| {
+            lower_match(&|n| n.contains("macos") && n.contains("universal") && n.ends_with(".dmg"))
+        })
+        .or_else(|| {
+            lower_match(&|n| n.contains("macos") && n.contains(arch_tag) && n.ends_with(".dmg"))
+        })
+        .or_else(|| lower_match(&|n| n.contains("macos") && n.ends_with(".pkg"))),
         _ => {
             let prefer_deb = Path::new("/usr/bin/dpkg").exists();
             if prefer_deb {
-                lower_match(&|n| n.contains("linux") && n.contains(arch_tag) && n.ends_with(".deb"))
-                    .or_else(|| {
-                        lower_match(&|n| {
-                            n.contains("linux") && n.contains(arch_tag) && n.ends_with(".tar.gz")
-                        })
+                lower_match(&|n| {
+                    n.contains("linux") && n.contains(arch_tag) && n.ends_with(".deb")
+                })
+                .or_else(|| {
+                    lower_match(&|n| {
+                        n.contains("linux") && n.contains(arch_tag) && n.ends_with(".tar.gz")
                     })
+                })
             } else {
                 lower_match(&|n| {
                     n.contains("linux") && n.contains(arch_tag) && n.ends_with(".tar.gz")
                 })
                 .or_else(|| {
-                    lower_match(&|n| n.contains("linux") && n.contains(arch_tag) && n.ends_with(".deb"))
+                    lower_match(&|n| {
+                        n.contains("linux") && n.contains(arch_tag) && n.ends_with(".deb")
+                    })
                 })
             }
         }
@@ -462,6 +607,77 @@ mod tests {
         assert!(is_newer_version("v0.2.0", "v0.2.1"));
         assert!(!is_newer_version("1.0.0", "1.0.0"));
         assert!(!is_newer_version("1.0.0", "0.9.9"));
+    }
+
+    #[test]
+    fn test_commit_sha_and_channel_update_logic() {
+        assert_eq!(
+            extract_commit_sha("Nightly Build (9a74c0d)", "Commit: `9a74c0d123456`").as_deref(),
+            Some("9a74c0d")
+        );
+        assert_eq!(
+            extract_commit_sha("Nightly Build (deadbeef)", "").as_deref(),
+            Some("deadbee")
+        );
+
+        let releases = vec![
+            UpdateRelease {
+                tag_name: "nightly".into(),
+                version: "nightly (9a74c0d)".into(),
+                display_name: "Nightly · 9a74c0d".into(),
+                is_nightly: true,
+                commit_sha: Some("9a74c0d".into()),
+                html_url: "".into(),
+                body: "".into(),
+                published_at: "".into(),
+                installer_asset: None,
+                checksums_url: None,
+            },
+            UpdateRelease {
+                tag_name: "v1.0.0".into(),
+                version: "1.0.0".into(),
+                display_name: "v1.0.0 · Official".into(),
+                is_nightly: false,
+                commit_sha: None,
+                html_url: "".into(),
+                body: "".into(),
+                published_at: "".into(),
+                installer_asset: None,
+                checksums_url: None,
+            },
+        ];
+
+        // Running Official 1.0.0 on Official channel -> up to date
+        assert!(
+            evaluate_recommended_update(&releases, ReleaseChannel::Official, "1.0.0", false, "1111111")
+                .is_none()
+        );
+        // Running Official 1.0.0 on Nightly channel -> recommends Nightly
+        assert_eq!(
+            evaluate_recommended_update(&releases, ReleaseChannel::Nightly, "1.0.0", false, "1111111")
+                .unwrap()
+                .tag_name,
+            "nightly"
+        );
+        // Running Nightly same SHA -> up to date
+        assert!(
+            evaluate_recommended_update(&releases, ReleaseChannel::Nightly, "1.0.0", true, "9a74c0d")
+                .is_none()
+        );
+        // Running Nightly older SHA -> recommends Nightly
+        assert_eq!(
+            evaluate_recommended_update(&releases, ReleaseChannel::Nightly, "1.0.0", true, "aaaaaaa")
+                .unwrap()
+                .tag_name,
+            "nightly"
+        );
+        // Running Nightly on Official channel -> offers switch back to Official v1.0.0
+        assert_eq!(
+            evaluate_recommended_update(&releases, ReleaseChannel::Official, "1.0.0", true, "9a74c0d")
+                .unwrap()
+                .tag_name,
+            "v1.0.0"
+        );
     }
 
     #[test]

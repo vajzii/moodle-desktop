@@ -9,7 +9,7 @@ use crate::api::{
     QuizAttemptReviewResponse, QuizModule, SiteInfo, SitePublicConfig, SubmissionStatusResponse,
 };
 use crate::core::notifications::NotificationTarget;
-use crate::core::{SavedAccount, UpdateRelease};
+use crate::core::{SavedAccount, UpdateCheckResult};
 
 /// Events delivered from background Tokio tasks and file dialogs to [`crate::app::MoodleDesktopApp`].
 pub enum AppEvent {
@@ -120,7 +120,7 @@ pub enum AppEvent {
     },
     /// In-app GitHub Releases auto-updater events
     UpdateCheckCompleted {
-        result: Result<Option<UpdateRelease>, String>,
+        result: Result<UpdateCheckResult, String>,
         manual: bool,
     },
     UpdateDownloaded {

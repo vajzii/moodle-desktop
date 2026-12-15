@@ -10,8 +10,11 @@ pub mod storage;
 pub mod tray;
 pub mod updater;
 
-pub use config::{AppSettings, RecentSite, SavedAccount};
+pub use config::{AppSettings, RecentSite, ReleaseChannel, SavedAccount};
 pub use notifications::NotificationService;
 pub use storage::StorageRepository;
 pub use tray::{load_moodle_logo_color_image, SystemTrayController, TrayAction};
-pub use updater::{UpdateRelease, UpdateService, UpdateStatus, CURRENT_VERSION};
+pub use updater::{
+    UpdateCheckResult, UpdateRelease, UpdateService, UpdateStatus, BUILD_CHANNEL, BUILD_SHA,
+    BUILD_VERSION_LABEL,
+};

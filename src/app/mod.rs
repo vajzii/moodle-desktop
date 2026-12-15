@@ -95,6 +95,8 @@ pub struct MoodleDesktopApp {
     last_poll_at: Instant,
     toast: Option<ToastBanner>,
     update_status: UpdateStatus,
+    available_releases: Vec<UpdateRelease>,
+    selected_release_tag: String,
     update_banner_dismissed: bool,
 }
 
@@ -168,6 +170,8 @@ impl MoodleDesktopApp {
             last_poll_at: Instant::now(),
             toast: None,
             update_status: UpdateStatus::Idle,
+            available_releases: Vec::new(),
+            selected_release_tag: String::new(),
             update_banner_dismissed: false,
         };
 
@@ -184,10 +188,11 @@ impl MoodleDesktopApp {
 
     fn check_for_updates(&mut self, ctx: &egui::Context, manual: bool) {
         self.update_status = UpdateStatus::Checking;
+        let channel = self.settings.update_channel;
         let tx = self.tx.clone();
         let ctx_c = ctx.clone();
         self.rt.spawn(async move {
-            let res = UpdateService::check_for_updates()
+            let res = UpdateService::fetch_releases_and_check(channel)
                 .await
                 .map_err(|e| e.to_string());
             let _ = tx.send(AppEvent::UpdateCheckCompleted {
@@ -204,21 +209,21 @@ impl MoodleDesktopApp {
             .as_ref()
             .map(|a| a.name.clone())
             .unwrap_or_else(|| "installer".into());
-        let version = release.version.clone();
+        let label = release.display_name.clone();
         self.update_status = UpdateStatus::Downloading {
-            version: version.clone(),
+            version: label.clone(),
             filename: filename.clone(),
         };
         let updates_dir = self.storage.data_dir().join("updates");
         let tx = self.tx.clone();
         let ctx_c = ctx.clone();
-        self.show_toast(format!("Downloading Moodle Desktop v{version}..."), false);
+        self.show_toast(format!("Downloading {label}..."), false);
         self.rt.spawn(async move {
             let res = UpdateService::download_update(&release, &updates_dir)
                 .await
                 .map_err(|e| e.to_string());
             let _ = tx.send(AppEvent::UpdateDownloaded {
-                version,
+                version: label,
                 result: res,
             });
             ctx_c.request_repaint();
@@ -911,20 +916,29 @@ impl MoodleDesktopApp {
                     Err(e) => self.show_toast(format!("Could not load quiz review: {e}"), true),
                 },
                 AppEvent::UpdateCheckCompleted { result, manual } => match result {
-                    Ok(Some(release)) => {
-                        self.update_banner_dismissed = false;
-                        if manual {
-                            self.show_toast(
-                                format!("Update available: v{}", release.version),
-                                false,
-                            );
-                        }
-                        self.update_status = UpdateStatus::Available(release);
-                    }
-                    Ok(None) => {
-                        self.update_status = UpdateStatus::UpToDate;
-                        if manual {
-                            self.show_toast("You are running the latest version!", false);
+                    Ok(check) => {
+                        self.available_releases = check.available_releases;
+                        if let Some(release) = check.recommended_update {
+                            self.update_banner_dismissed = false;
+                            if manual {
+                                self.show_toast(
+                                    format!("Update available: {}", release.display_name),
+                                    false,
+                                );
+                            }
+                            self.update_status = UpdateStatus::Available(release);
+                        } else {
+                            self.update_status = UpdateStatus::UpToDate;
+                            if manual {
+                                self.show_toast(
+                                    format!(
+                                        "Up to date on {} ({} releases found).",
+                                        self.settings.update_channel.label(),
+                                        self.available_releases.len()
+                                    ),
+                                    false,
+                                );
+                            }
                         }
                     }
                     Err(e) => {
@@ -940,9 +954,9 @@ impl MoodleDesktopApp {
                 AppEvent::UpdateDownloaded { version, result } => match result {
                     Ok((path, sha256_verified)) => {
                         let msg = if sha256_verified {
-                            format!("Downloaded v{version} (SHA-256 verified). Launching installer...")
+                            format!("Downloaded {version} (SHA-256 verified). Launching installer...")
                         } else {
-                            format!("Downloaded v{version}. Launching installer...")
+                            format!("Downloaded {version}. Launching installer...")
                         };
                         self.show_toast(msg, false);
                         let _ = UpdateService::launch_installer(&path);
@@ -1603,8 +1617,8 @@ impl eframe::App for MoodleDesktopApp {
                         ui.horizontal(|ui| {
                             ui.label(
                                 RichText::new(format!(
-                                    "Moodle Desktop v{} is available!",
-                                    release.version
+                                    "Moodle Desktop {} is available!",
+                                    release.display_name
                                 ))
                                 .size(12.5)
                                 .strong()
@@ -1990,10 +2004,17 @@ impl eframe::App for MoodleDesktopApp {
                                     &mut self.settings,
                                     os_toasts_ok,
                                     &self.update_status,
+                                    &self.available_releases,
+                                    &mut self.selected_release_tag,
                                 ) {
                                     match act {
                                         MoreAction::SaveSettings => {
                                             let _ = self.storage.save_settings(&self.settings);
+                                        }
+                                        MoreAction::ChangeUpdateChannel(ch) => {
+                                            self.settings.update_channel = ch;
+                                            let _ = self.storage.save_settings(&self.settings);
+                                            self.check_for_updates(ctx, true);
                                         }
                                         MoreAction::ToggleAutostart(enable) => {
                                             match AutostartManager::set_enabled(enable) {
