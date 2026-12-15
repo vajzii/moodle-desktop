@@ -244,7 +244,9 @@ fn render_accounts_card(
     let mut action = None;
 
     compact_card_frame(pal).show(ui, |ui| {
-        ui.set_min_width(ui.available_width());
+        let card_w = ui.available_width();
+        ui.set_min_width(card_w);
+        ui.set_max_width(card_w);
         ui.allocate_ui_with_layout(
             egui::Vec2::new(ui.available_width(), 30.0),
             Layout::left_to_right(Align::Center),
@@ -597,7 +599,9 @@ fn render_updates_card(
     let is_nightly_build = identity.is_nightly();
 
     compact_card_frame(pal).show(ui, |ui| {
-        ui.set_min_width(ui.available_width());
+        let card_w = ui.available_width();
+        ui.set_min_width(card_w);
+        ui.set_max_width(card_w);
         ui.allocate_ui_with_layout(
             egui::Vec2::new(ui.available_width(), 30.0),
             Layout::left_to_right(Align::Center),
@@ -806,10 +810,13 @@ fn render_updates_card(
                     .corner_radius(CornerRadius::same(8))
                     .inner_margin(Margin::symmetric(10, 8))
                     .show(ui, |ui| {
-                        ui.set_min_width(ui.available_width());
+                        let box_w = ui.available_width();
+                        ui.set_min_width(box_w);
+                        ui.set_max_width(box_w);
                         ui.horizontal(|ui| {
                             ui.spinner();
                             ui.vertical(|ui| {
+                                ui.set_max_width((box_w - 32.0).max(120.0));
                                 ui.spacing_mut().item_spacing.y = 2.0;
                                 ui.add(
                                     egui::Label::new(
