@@ -1,142 +1,202 @@
-# Moodle (Unofficial Pure-Rust Desktop Client)
+<div align="center">
 
-> **Disclaimer:** This is an **unofficial, independent, community-built open-source project**. It is **not affiliated with, endorsed by, or maintained by Moodle Pty Ltd (Moodle HQ)**. "Moodle" is a registered trademark of Moodle Pty Ltd. Moodle HQ officially discontinued its legacy Electron desktop app in May 2021 — this project is a lightweight, native pure-Rust desktop client built to fill that gap using Moodle's public Mobile Web Services API.
+<img src="assets/moodle-icon.png" alt="Moodle Desktop logo" width="112">
 
-A fast, lightweight (~7 MB release binary), 100% pure-Rust desktop client for Moodle modeled after the Moodle Mobile app — built with `eframe`/`egui` (GPU-rendered, zero WebView, zero Electron), `tokio`, `reqwest` (native OS TLS), `redb` embedded offline storage, native OS notifications, and a system tray.
+# Moodle Desktop
 
----
+**A native Moodle desktop client, written in Rust. Runs on Windows, Linux and macOS. Just sign in.**
+
+[![Rust](https://img.shields.io/badge/Rust-2024-dea584?logo=rust&logoColor=white)](https://www.rust-lang.org/)
+[![egui](https://img.shields.io/badge/UI-egui-f98012)](https://github.com/emilk/egui)
+[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-3b3b3b)](#platforms)
+[![License: MIT](https://img.shields.io/badge/license-MIT-2ea043)](LICENSE)
+
+[Install](#install) · [Features](#features) · [Platforms](#platforms) · [How it works](#how-it-works) · [Changelog](CHANGELOG.md)
+
+<br>
+
+<img src="assets/demo.gif" alt="Moodle Desktop preview showing Dashboard, Courses, Course Detail, Gradebook, Calendar, and Dark Mode Messages" width="900">
+
+</div>
+
+> [!NOTE]
+> Unofficial, independent open-source project — not affiliated with or endorsed by Moodle Pty Ltd (Moodle HQ). "Moodle" is a registered trademark of Moodle Pty Ltd. Connects directly to your server using Moodle's public Mobile Web Services API.
+
+## Install
+
+Download the build for your platform from [Releases](https://github.com/vajzii/moodle-desktop/releases) and sign in with your Moodle server.
+
+- Works with any Moodle site that has Moodle Mobile Web Services enabled — sign in directly or via browser SSO / security token.
+- Starts immediately from a local `redb` cache (~7 MB native binary, zero Electron, zero WebView), then syncs directly with your Moodle server over HTTPS.
+- Never saves your password. Only the Moodle Mobile Web Service token is stored locally, and no third-party relay server is ever used.
+
+Nightly builds of `main` publish as a rolling pre-release tagged `nightly`. You can switch between **Official (Stable)** and **Nightly (Every Commit)** tracks anytime in **More & Settings → Software Updates**.
 
 ## Features
 
-- **Multi-Environment Site Selector**: Connect to any Moodle server that has Moodle Mobile Web Services enabled (`tool_mobile_get_public_config`), remember recently used environments, and switch between multiple accounts/institutions seamlessly.
-- **Flexible Authentication**: Supports both direct in-app credentials (`typeoflogin = 1`) and browser SSO / Moodle Mobile security tokens (`typeoflogin = 2 / 3`). Tokens are stored locally; raw passwords are never saved.
-- **Dashboard & Timeline**: Quick summary stats, recently accessed courses, filterable upcoming deadlines (`7 days`, `30 days`, `All`), and a live Recent Alerts panel.
-- **Courses & Activities**:
-  - Search & filter (`All`, `In progress`, `Future`, `Past`, `Starred`) in a responsive multi-column card grid with upcoming deadline cues.
-  - Course Detail with a 2-column layout (sections & modules on the left; Upcoming Deadlines, Grades Snapshot, quick Assignments jump list, and Course Info on the right).
-  - View **Files & Folders** (one-click Download / Save & Open), **Pages**, **Forums** (read threads & post replies), **Attendance** (`mod_attendance` via `mobile_view_activity` & sessions), and toggle manual activity completion.
-  - **Native Interactive Quiz-Taking & Review**: View quiz rules and attempt history, start or resume timed attempts directly in-app (single-choice, multi-select, true/false, short answer, numerical, essay, and matching dropdowns with live countdown timer, pagination, Save Progress, and Submit & Finish), and review graded attempts with question feedback — plus a one-click browser fallback for custom canvas question types.
-- **Native Assignment File Uploads & Graded Feedback**:
-  - Pick one or more local files with your OS native file picker (`rfd`), upload directly via `/webservice/upload.php`, save submissions (`mod_assign_save_submission`), and finalize for grading (`mod_assign_submit_for_grading`) without opening a browser.
-  - View graded submission **Feedback & Grade** cards including teacher comments, feedback files, and annotated PDFs.
-- **Clean Gradebook**: Full-width formatted Grades table with HTML entity / `&nbsp;` decoding, percentage, range, weight, and teacher feedback.
-- **Calendar, Notifications & Messages**:
-  - Interactive monthly calendar + event list.
-  - In-app Notification Center with unread filter, mark-as-read, and direct click-to-course navigation.
-  - Split-pane Moodle Messaging with live thread history and reply composer.
-- **Background OS Notifications, Autostart & System Tray**:
-  - Minimizes cleanly to the system tray on close (`Open Moodle Desktop`, `Check Notifications Now`, `Quit`).
-  - Built-in **Launch on Login** toggle in Settings (Windows Registry, macOS `LaunchAgents`, Linux XDG autostart).
-  - Background polling for Moodle popup notifications, unread messages, and 24h/1h assignment deadline reminders with deduplication.
-  - Clicking an OS toast brings the app forward and opens the relevant course, assignment tab, or chat thread (Windows WinRT + Linux D-Bus actions).
-- **Seamless In-App Auto-Updater & Dual Release Tracks**:
-  - Switch cleanly between **Official (Stable)** releases (tagged manually on demand) and **Nightly (Every Commit)** builds (automatically rebuilt after every commit to `main`) — with strict no-downgrade enforcement.
-  - View the current version, release track, and commit SHA in the window title (`Moodle (nightly · <sha>)` for Nightly), sidebar, `--version`, Windows executable VersionInfo, and **More & Settings → Software Updates**.
-  - Downloads and verifies updates against `SHA256SUMS.txt` via pure-Rust SHA-256, replaces the binary in-place without spawning an external installer wizard, and relaunches automatically.
-- **Light & Dark Theme + Offline Cache**: Instant Light/Dark switching and local `redb` caching so courses and schedules load immediately even offline.
+**Dashboard and calendar**
 
----
+- Summary stats, recently accessed courses, and a live Recent Alerts panel
+- Upcoming deadlines timeline with `7 days`, `30 days`, and `All` filters
+- Interactive monthly calendar and upcoming event list
 
-## Platform Support & Installers
+**Courses and activities**
 
-Every GitHub Release ships native installers with the Moodle app icon, custom installation directory selection, and All Users / Current User install modes:
+- Searchable course grid with `All`, `In progress`, `Future`, `Past`, and `Starred` filters
+- Two-column course view: sections and modules on the left; deadlines, grades snapshot, quick assignment links, and course info on the right
+- Files and folders (one-click Download / Save & Open), Pages, Forums (read threads and post replies), Attendance (`mod_attendance`), and manual completion toggles
 
-| Platform | Recommended Setup | Alternative | Capabilities |
-| --- | --- | --- | --- |
-| **Windows 10 / 11 (x64)** | `moodle-desktop-windows-x64-setup.exe` (Inno Setup) | `moodle-desktop-windows-x64-portable.exe` | All Users (`Program Files`) or Current User (`%LOCALAPPDATA%\Programs`), custom folder, Start Menu AUMID shortcut, optional **Start with Windows (minimized)**, clean uninstaller |
-| **macOS (Universal — Apple Silicon + Intel)** | `moodle-desktop-macos-universal-installer.pkg` | `moodle-desktop-macos-universal.dmg` | Universal `arm64 + x86_64` `.app` bundle with retina `AppIcon.icns`; All Users (`/Applications`), Current User (`~/Applications`), or custom location |
-| **Linux (x64 & ARM64)** | `moodle-desktop-linux-{x64,arm64}.deb` | `moodle-desktop-linux-{x64,arm64}-installer.tar.gz` (`./install.sh`) | Desktop entry + 512px hicolor icon; interactive `install.sh` supports All Users / Current User, custom `--prefix`, `--autostart`, and `--uninstall` |
+**Assignments and quizzes**
 
-Every release publishes `SHA256SUMS.txt` checksums (verified automatically by the in-app updater). See [`docs/SIGNING.md`](docs/SIGNING.md) to enable automated Windows Authenticode signing and Apple Developer ID notarization via GitHub Actions secrets.
+- Native assignment file uploads via your OS file picker (`rfd`), draft saving, and submit-for-grading without opening a browser
+- Graded feedback cards with teacher comments, feedback files, and annotated PDFs
+- Native interactive quiz runner with live countdown timer, pagination, Save Progress, Submit & Finish, and graded attempt review
+- Supports single-choice, multi-select, true/false, short answer, numerical, essay, and matching questions — plus a one-click browser fallback for custom question types
 
-### macOS Gatekeeper Notice ("Apple could not verify…")
+**Grades, messages and notifications**
 
-Because this is an independent open-source build without a paid Apple Developer ID notarization certificate, macOS Gatekeeper may display *"Apple could not verify `moodle-desktop-macos-universal-installer.pkg` is free of malware"* on first launch. To open it safely:
+- Full-width Gradebook table with percentage, range, weight, teacher feedback, and clean HTML entity decoding
+- Split-pane Moodle Messaging with thread history and reply composer
+- In-app Notification Center with unread filter, mark-as-read, and direct click-to-activity deep-linking
+- Background OS toast notifications for Moodle alerts, unread messages, and 24h / 1h deadline reminders
 
-- **Via System Settings (recommended):**
-  1. Double-click the downloaded `.pkg` installer and click **Done** on the warning dialog.
-  2. Open **System Settings → Privacy & Security**, scroll down to **Security**, and click **Open Anyway**.
-  3. *(If prompted again when first opening `Moodle.app`, repeat step 2 once for the app.)*
-- **Via Terminal:**
-  ```bash
-  xattr -d com.apple.quarantine ~/Downloads/moodle-desktop-macos-universal-installer.pkg
-  open ~/Downloads/moodle-desktop-macos-universal-installer.pkg
-  ```
-  If you used the `.dmg` or are prompted when launching the app, clear quarantine on the installed bundle:
-  ```bash
-  xattr -cr "/Applications/Moodle.app"
-  ```
+**App**
 
-### Command-Line Flags
-- `--minimized` / `-m`: Starts hidden directly in the system tray (used automatically by Start-on-Login).
-- `--version` / `-V`: Prints the application version and exits.
-- `--help` / `-h`: Prints CLI usage information and exits.
+- Multi-environment site selector and multi-account switching
+- Light and Dark themes with native OS fonts and offline `redb` caching
+- System tray integration (`Open Moodle Desktop`, `Check Notifications Now`, `Quit`) and **Launch on Login** toggle
+- In-app SHA-256-verified self-updater with silent binary replacement and auto-relaunch
 
----
+## Platforms
 
-## Architecture
+| | Windows | Linux | macOS |
+|---|---|---|---|
+| Download | `.exe` setup & portable (x64) | `.deb`, `.tar.gz` (`install.sh`) (x64, ARM64) | `.pkg` installer, `.dmg` (Universal: Apple Silicon + Intel) |
+| Install modes | All Users or Current User, custom folder | All Users or Current User, `--prefix` | `/Applications`, `~/Applications`, or custom folder |
+| Tray & alerts | System tray, WinRT toasts with click-to-open | AppIndicator tray, D-Bus action toasts | Menu bar tray, native notifications |
+| Autostart | Windows Registry (`HKCU\...\Run`) | XDG autostart (`~/.config/autostart`) | `LaunchAgents` plist |
+| Updates | In-app SHA-256 verified self-update & relaunch | In-app SHA-256 verified self-update & relaunch | In-app SHA-256 verified self-update & relaunch |
 
-The project is organized into clean, encapsulated packages:
+<details>
+<summary><b>macOS Gatekeeper notice</b></summary>
 
-```text
-src/
-├── main.rs                 # Entry point, Tokio runtime, viewport & embedded icon bootstrap
-├── api/                    # Moodle Mobile Web Services REST & multipart upload layer
-│   ├── client.rs           # Encapsulated MoodleClient (auth, REST RPC, uploads/downloads)
-│   └── models.rs           # Strongly-typed Moodle Web Services DTOs
-├── core/                   # Domain entities & OS services
-│   ├── autostart.rs        # Cross-platform Launch-on-Login (Windows/macOS/Linux)
-│   ├── config.rs           # SavedAccount, RecentSite, ReleaseChannel, AppSettings
-│   ├── html.rs             # HTML sanitizer, &nbsp; decoder, status formatter & template parser
-│   ├── identity.rs         # Encapsulated AppIdentity value object (name, channel, title, SHA)
-│   ├── notifications.rs    # NotificationService (Windows/macOS/Linux toasts & activity deep-linking)
-│   ├── quiz_parser.rs      # Pure-Rust Moodle Quiz HTML question & feedback parser
-│   ├── storage.rs          # StorageRepository (ACID redb persistence & offline cache)
-│   ├── tray.rs             # SystemTrayController & embedded brand icon decoder
-│   └── updater.rs          # GitHub Releases auto-updater + pure-Rust SHA-256 verification
-├── app/                    # Application state & orchestration
-│   ├── mod.rs              # MoodleDesktopApp coordinator (eframe::App)
-│   ├── events.rs           # Typed async AppEvent message bus
-│   ├── state.rs            # WorkspaceState & cache hydration
-│   └── sidebar.rs          # Left navigation rail view
-└── ui/                     # Pure-Rust egui design system & views
-    ├── icons.rs            # Resolution-independent vector icons painted via egui::Painter
-    ├── theme.rs            # MoodlePalette, native font loader, reusable styled widgets
-    ├── site_selector.rs    # Launch environment picker & login screen
-    ├── home.rs             # Dashboard, stats, recent courses, timeline & alerts
-    ├── courses.rs          # Courses grid, detail rail, assignments uploader, attendance, grades
-    ├── quiz_view.rs        # Native interactive Quiz Runner & Attempt Review views
-    ├── calendar.rs         # Interactive monthly calendar & upcoming events
-    ├── notifications_view.rs
-    ├── messages_view.rs
-    └── more_view.rs        # 2-column profile, accounts, updates, notifications & settings
+Community builds are not notarized with a paid Apple Developer ID certificate, so macOS Gatekeeper may show *"Apple could not verify `moodle-desktop-macos-universal-installer.pkg` is free of malware"* on first launch.
+
+**Via System Settings (recommended):**
+
+1. Double-click the `.pkg` installer and click **Done** on the warning dialog.
+2. Open **System Settings → Privacy & Security**, scroll to **Security**, and click **Open Anyway**.
+3. If prompted again when first launching `Moodle.app`, repeat step 2 once for the app.
+
+**Via Terminal:**
+
+```bash
+xattr -d com.apple.quarantine ~/Downloads/moodle-desktop-macos-universal-installer.pkg
+open ~/Downloads/moodle-desktop-macos-universal-installer.pkg
 ```
 
----
+If you used the `.dmg` or are prompted when launching the app, clear quarantine on the installed bundle:
 
-## Building from Source
+```bash
+xattr -cr "/Applications/Moodle.app"
+```
 
-### Prerequisites
-- [Rust](https://rustup.rs/) (edition 2024 / Rust 1.85+)
+</details>
 
-### Windows
-With Visual Studio C++ Build Tools installed:
-```powershell
+<details>
+<summary><b>Linux & installer details</b></summary>
+
+- **Debian / Ubuntu:** install `moodle-desktop-linux-{x64,arm64}.deb`, which bundles the desktop entry and 512px hicolor icon.
+- **Other distros:** extract `moodle-desktop-linux-{x64,arm64}-installer.tar.gz` and run `./install.sh`. Supports All Users / Current User, custom `--prefix`, `--autostart`, and `--uninstall`.
+- **Checksums & signing:** every release publishes `SHA256SUMS.txt` (verified automatically by the in-app updater). See [docs/SIGNING.md](docs/SIGNING.md) to configure Windows Authenticode signing and Apple Developer ID notarization in CI.
+
+</details>
+
+<details>
+<summary><b>Command-line flags</b></summary>
+
+| Flag | Description |
+|---|---|
+| `--minimized`, `-m` | Start hidden in the system tray (used automatically by Launch on Login) |
+| `--demo` | Start with offline placeholder data and no account |
+| `--version`, `-V` | Print the application version and exit |
+| `--help`, `-h` | Print CLI usage information and exit |
+
+</details>
+
+## How it works
+
+Moodle Desktop talks directly to your Moodle server over HTTPS using Moodle's official Mobile Web Services API, with no middleman server and no embedded browser engine.
+
+```text
++-------------------------- Moodle Desktop (Rust) -------------------------+
+|  ui     egui views: dashboard, courses, quizzes, calendar, messages      |
+|  app    WorkspaceState, sidebar, async AppEvent message bus              |
+|  core   redb cache, HTML/quiz parser, notifications, tray, updater       |
+|  api    reqwest MoodleClient (REST RPC, multipart file uploads)          |
++------------------------------------|-------------------------------------+
+                                     | HTTPS (native OS TLS + Web Service token)
++------------------------------------v-------------------------------------+
+|                            Your Moodle Server                            |
+|    tool_mobile_*  |  core_*  |  mod_assign & mod_quiz  |  upload.php     |
++--------------------------------------------------------------------------+
+```
+
+<details>
+<summary><b>Authentication and privacy</b></summary>
+
+- Site discovery runs `tool_mobile_get_public_config` to detect your server's login method.
+- Supports both in-app credentials (`typeoflogin = 1`) and browser SSO / Moodle Mobile security tokens (`typeoflogin = 2 / 3`).
+- Authentication uses Moodle's `moodle_mobile_app` Web Service token; your raw password is never written to disk.
+- All traffic goes directly from your machine to your chosen Moodle server over HTTPS.
+- Cached data, accounts, and settings stay in your local OS data directory:
+  - **Windows:** `%LOCALAPPDATA%\MoodleDesktop`
+  - **macOS:** `~/Library/Application Support/org.MoodleDesktop.MoodleDesktop`
+  - **Linux:** `~/.local/share/moodledesktop`
+
+</details>
+
+<details>
+<summary><b>Data flow</b></summary>
+
+| Step | What happens |
+|---|---|
+| Start | The UI hydrates immediately from the embedded `redb` cache |
+| Sync | `api` queries Moodle Mobile Web Services over HTTPS and updates `WorkspaceState` + cache |
+| Background | Periodic polling checks alerts, unread messages, and 24h / 1h deadlines with deduplication |
+| Write | File uploads go to `/webservice/upload.php`; submissions, quiz attempts, forum posts, and replies call Moodle RPC endpoints |
+| Updates | `updater` checks GitHub Releases, verifies downloads against `SHA256SUMS.txt` in pure Rust, swaps the binary in-place, and relaunches |
+
+</details>
+
+<details>
+<summary><b>Project layout</b></summary>
+
+| Path | Responsibility |
+|---|---|
+| `src/main.rs` | Entry point, Tokio runtime, viewport and embedded icon bootstrap |
+| `src/api/` | `MoodleClient` REST & multipart upload layer and typed Moodle Web Services DTOs |
+| `src/core/` | `redb` storage, config, `AppIdentity`, HTML sanitizer, quiz parser, notifications, tray, autostart, auto-updater |
+| `src/app/` | `MoodleDesktopApp` coordinator, `WorkspaceState`, async `AppEvent` bus, sidebar navigation |
+| `src/ui/` | `egui` design system, vector icons, site selector, dashboard, courses, quiz runner, calendar, messages, notifications, settings |
+
+</details>
+
+## Build from source
+
+Requires [Rust](https://rustup.rs/) 1.85+ (edition 2024):
+
+```bash
 cargo run --release
 ```
 
-Or without MSVC installed (using Rust's bundled `stable-x86_64-pc-windows-gnu` + `x86_64-pc-windows-gnullvm` self-contained LLVM linker):
-```powershell
-.\run.ps1 -Release
-```
+`cargo run -- --demo` starts with placeholder data and no Moodle account.
 
-### macOS
-```bash
-cargo build --release
-./target/release/moodle-desktop
-```
+<details>
+<summary><b>Platform prerequisites and commands</b></summary>
 
-### Linux (Ubuntu / Debian)
+**Linux (Ubuntu / Debian):**
+
 ```bash
 sudo apt-get update
 sudo apt-get install -y libgtk-3-dev libayatana-appindicator3-dev libxdo-dev libssl-dev pkg-config
@@ -144,18 +204,34 @@ cargo build --release
 ./target/release/moodle-desktop
 ```
 
----
+**Windows (without MSVC Build Tools):**
 
-## Privacy & Security
+Uses Rust's bundled `stable-x86_64-pc-windows-gnu` / `x86_64-pc-windows-gnullvm` toolchain:
 
-- All Moodle communication happens **directly between your machine and your chosen Moodle server over HTTPS**. No third-party relay server is used.
-- Authentication uses Moodle's official `moodle_mobile_app` Web Service token; your raw password is never stored on disk.
-- All cached data, accounts, and settings live exclusively in your local OS application data directory (`%LOCALAPPDATA%\MoodleDesktop` on Windows, `~/Library/Application Support/org.MoodleDesktop.MoodleDesktop` on macOS, `~/.local/share/moodledesktop` on Linux).
+```powershell
+.\run.ps1 -Release
+```
 
----
+| Task | Command |
+|---|---|
+| Run release build | `cargo run --release` |
+| Run tests | `cargo test` |
+| macOS release binary | `cargo build --release && ./target/release/moodle-desktop` |
+
+</details>
 
 ## License
 
-Licensed under the [MIT License](LICENSE).
+[MIT](LICENSE)
 
 > **Third-party icon notice:** The embedded Moodle logo icon is used solely for identification of the Moodle platform. All Moodle trademarks belong to Moodle Pty Ltd.
+
+## Star History
+
+<a href="https://www.star-history.com/?repos=vajzii%2Fmoodle-desktop&type=date&legend=bottom-right">
+ <picture>
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=vajzii/moodle-desktop&type=date&theme=dark&legend=bottom-right" />
+   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=vajzii/moodle-desktop&type=date&legend=bottom-right" />
+   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=vajzii/moodle-desktop&type=date&legend=bottom-right" />
+ </picture>
+</a>
