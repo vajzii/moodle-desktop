@@ -1,4 +1,4 @@
-# Moodle Desktop (Unofficial Pure-Rust Client)
+# Moodle (Unofficial Pure-Rust Desktop Client)
 
 > **Disclaimer:** This is an **unofficial, independent, community-built open-source project**. It is **not affiliated with, endorsed by, or maintained by Moodle Pty Ltd (Moodle HQ)**. "Moodle" is a registered trademark of Moodle Pty Ltd. Moodle HQ officially discontinued its legacy Electron desktop app in May 2021 — this project is a lightweight, native pure-Rust desktop client built to fill that gap using Moodle's public Mobile Web Services API.
 
@@ -68,9 +68,10 @@ src/
 │   └── models.rs           # Strongly-typed Moodle Web Services DTOs
 ├── core/                   # Domain entities & OS services
 │   ├── autostart.rs        # Cross-platform Launch-on-Login (Windows/macOS/Linux)
-│   ├── config.rs           # SavedAccount, RecentSite, AppSettings
-│   ├── html.rs             # HTML sanitizer, &nbsp; decoder & Moodle Mobile template parser
-│   ├── notifications.rs    # NotificationService (Windows/macOS/Linux toasts & click routing)
+│   ├── config.rs           # SavedAccount, RecentSite, ReleaseChannel, AppSettings
+│   ├── html.rs             # HTML sanitizer, &nbsp; decoder, status formatter & template parser
+│   ├── identity.rs         # Encapsulated AppIdentity value object (name, channel, title, SHA)
+│   ├── notifications.rs    # NotificationService (Windows/macOS/Linux toasts & activity deep-linking)
 │   ├── quiz_parser.rs      # Pure-Rust Moodle Quiz HTML question & feedback parser
 │   ├── storage.rs          # StorageRepository (ACID redb persistence & offline cache)
 │   ├── tray.rs             # SystemTrayController & embedded brand icon decoder

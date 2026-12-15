@@ -6,6 +6,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 and [Conventional Commits](https://www.conventionalcommits.org/).
 
+## [1.1.0] - 2026-12-15
+
+### Added
+- **App Identity & Dual Release Tracks (`src/core/identity.rs`, `src/core/updater.rs`)**:
+  - Renamed user-facing application title, tray, notifications, and installers to **Moodle**, with Nightly builds clearly marked in the window title bar as `Moodle (nightly · <sha>)` via an encapsulated `AppIdentity` value object.
+  - Added **Official (Stable)** vs. **Nightly (Every Commit)** release track selection, **Check Releases**, and an interactive **Install or Switch to a Specific Version** picker in **More & Settings → Software Updates**.
+  - Automated rolling **Nightly** GitHub pre-releases after every commit to `main`, while Official releases publish only on explicit `v*` tags.
+- **In-App Notification Activity Deep-Linking**: Clicking notifications, **Go to Activity**, or Moodle activity links inside expanded notifications now jumps directly to the matching Assignment, Forum/Discussion, Quiz, Attendance, Page, Grades, or Messages view inside the app (using `core_course_get_course_module` when needed) instead of opening the browser.
+
+### Fixed
+- **Scrolling While Selecting / Copying Text**: Enabled `always_scroll_the_only_direction` so **Shift + touchpad/wheel scroll** scrolls vertical views smoothly while extending selections, and added smooth edge auto-scrolling when drag-selecting text near the top or bottom of the window.
+- **Submission & Quiz Status Formatting**: Formatted raw Moodle API status tokens (`notgraded` → `Not graded`, `inprogress` → `In progress`, `new` → `No submission`, etc.).
+- **Settings Layout & Badge Alignment**: Replaced `Frame`-stretched pill badges with exact `20px` custom-painted pills, eliminated Profile card button/release overlap, and fixed Account card vertical centering.
+
 ## [1.0.0] - 2026-12-10
 
 ### Added
