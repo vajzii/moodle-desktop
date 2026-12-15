@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 and [Conventional Commits](https://www.conventionalcommits.org/).
 
+## [1.1.1] - 2026-12-15
+
+### Added
+- **What's New Release Highlights**: The in-app **Update available** card now displays actual changelog highlights instead of release boilerplate/disclaimers, and Official GitHub Releases automatically include the version's `What's New` notes from `CHANGELOG.md`.
+- **macOS Gatekeeper Installation Guide**: Documented macOS Gatekeeper steps in `README.md` and release notes for unsigned community builds.
+
+### Fixed
+- **Settings Layout When Window Is Narrow or Downloading**: Wrapped long download progress strings, release-track controls, and update banners cleanly inside their cards and tuned the 2-column breakpoint (`920px`) so nothing overlaps into the adjacent column.
+
 ## [1.1.0] - 2026-12-15
 
 ### Added
