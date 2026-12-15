@@ -30,12 +30,19 @@ fn main() -> eframe::Result<()> {
              Usage: moodle-desktop [OPTIONS]\n\n\
              Options:\n  \
                -m, --minimized   Start hidden in the system tray\n  \
+                   --demo        Start with offline placeholder data (no account needed)\n  \
                -V, --version     Print version and exit\n  \
                -h, --help        Print this help message and exit",
             identity.window_title()
         );
         return Ok(());
     }
+
+    let capture_demo_dir = args
+        .windows(2)
+        .find(|w| w[0] == "--capture-demo")
+        .map(|w| std::path::PathBuf::from(&w[1]));
+    let demo_mode = capture_demo_dir.is_some() || args.iter().any(|a| a == "--demo");
 
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -73,6 +80,13 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         &window_title,
         options,
-        Box::new(move |cc| Ok(Box::new(MoodleDesktopApp::new(cc, rt)))),
+        Box::new(move |cc| {
+            Ok(Box::new(MoodleDesktopApp::new_with_options(
+                cc,
+                rt,
+                demo_mode,
+                capture_demo_dir,
+            )))
+        }),
     )
 }

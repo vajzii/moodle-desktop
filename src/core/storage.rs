@@ -32,6 +32,17 @@ impl StorageRepository {
             .map(|p| p.data_local_dir().to_path_buf())
             .unwrap_or_else(|| PathBuf::from(".moodle-desktop"));
 
+        Self::open_in_dir(data_dir)
+    }
+
+    /// Opens an isolated ephemeral `redb` database in the OS temp directory (used by `--demo`).
+    pub fn open_ephemeral() -> Result<Self> {
+        let data_dir =
+            std::env::temp_dir().join(format!("moodle-desktop-demo-{}", std::process::id()));
+        Self::open_in_dir(data_dir)
+    }
+
+    fn open_in_dir(data_dir: PathBuf) -> Result<Self> {
         std::fs::create_dir_all(&data_dir)
             .with_context(|| format!("Failed to create app data dir {:?}", data_dir))?;
 

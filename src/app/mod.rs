@@ -1,6 +1,7 @@
 //! Main application controller coordinating views, async Moodle API tasks,
 //! local storage, desktop notifications, and the system tray.
 
+pub mod demo;
 pub mod events;
 pub mod sidebar;
 pub mod state;
@@ -24,7 +25,8 @@ use crate::core::{
 };
 use crate::ui::calendar::{render_calendar_view, CalendarAction, CalendarViewState};
 use crate::ui::courses::{
-    render_courses_view, ActivityDetailData, CourseFilter, CoursesAction, CoursesViewState,
+    render_courses_view, ActivityDetailData, CourseDetailTab, CourseFilter, CoursesAction,
+    CoursesViewState,
 };
 use crate::ui::home::{render_home, HomeAction, TimelineFilter};
 use crate::ui::messages_view::{render_messages_view, MessagesAction, MessagesViewState};
@@ -55,6 +57,23 @@ struct ToastBanner {
     is_error: bool,
     expires_at: Instant,
 }
+
+struct DemoCaptureState {
+    out_dir: PathBuf,
+    scene_idx: usize,
+    settle_frames: u8,
+    awaiting_screenshot: bool,
+}
+
+const DEMO_CAPTURE_SCENES: &[&str] = &[
+    "01_dashboard.png",
+    "02_courses.png",
+    "03_course_detail.png",
+    "04_grades.png",
+    "05_calendar.png",
+    "06_messages_dark.png",
+    "07_dashboard_dark.png",
+];
 
 /// Top-level `eframe::App` coordinator for Moodle Desktop.
 pub struct MoodleDesktopApp {
@@ -97,28 +116,71 @@ pub struct MoodleDesktopApp {
     update_status: UpdateStatus,
     update_banner_dismissed: bool,
     pending_activity: Option<MoodleActivityLink>,
+    demo_mode: bool,
+    demo_capture: Option<DemoCaptureState>,
 }
 
 impl MoodleDesktopApp {
     /// Initializes fonts, storage, Windows AUMID notifications, system tray, and background ticker.
+    #[allow(dead_code)]
     pub fn new(cc: &eframe::CreationContext<'_>, rt: Arc<tokio::runtime::Runtime>) -> Self {
+        Self::new_with_options(cc, rt, false, None)
+    }
+
+    /// Initializes the app, optionally in offline `--demo` mode or automated demo screenshot capture.
+    pub fn new_with_options(
+        cc: &eframe::CreationContext<'_>,
+        rt: Arc<tokio::runtime::Runtime>,
+        demo_mode: bool,
+        capture_demo_dir: Option<PathBuf>,
+    ) -> Self {
         configure_fonts(&cc.egui_ctx);
 
         let (tx, rx) = mpsc::channel();
-        let storage = StorageRepository::open().expect("Failed to open local storage");
+        let storage = if demo_mode {
+            StorageRepository::open_ephemeral().expect("Failed to open demo storage")
+        } else {
+            StorageRepository::open().expect("Failed to open local storage")
+        };
         let notifications =
             NotificationService::new(storage.data_dir(), tx.clone(), cc.egui_ctx.clone());
-        let mut settings = storage.load_settings();
-        settings.start_on_login = AutostartManager::is_enabled();
-        let recent_sites = storage.list_recent_sites().unwrap_or_default();
-        let saved_accounts = storage.list_accounts().unwrap_or_default();
-        let active_account = storage.get_active_account().unwrap_or(None);
+        let settings = if demo_mode {
+            AppSettings {
+                dark_mode: false,
+                close_to_tray: false,
+                auto_check_updates: false,
+                ..AppSettings::default()
+            }
+        } else {
+            let mut s = storage.load_settings();
+            s.start_on_login = AutostartManager::is_enabled();
+            s
+        };
+        let recent_sites = if demo_mode {
+            Vec::new()
+        } else {
+            storage.list_recent_sites().unwrap_or_default()
+        };
+        let saved_accounts = if demo_mode {
+            Vec::new()
+        } else {
+            storage.list_accounts().unwrap_or_default()
+        };
+        let active_account = if demo_mode {
+            None
+        } else {
+            storage.get_active_account().unwrap_or(None)
+        };
 
-        let tray = match SystemTrayController::new() {
-            Ok(t) => Some(t),
-            Err(e) => {
-                warn!("System tray unavailable: {e}");
-                None
+        let tray = if capture_demo_dir.is_some() {
+            None
+        } else {
+            match SystemTrayController::new() {
+                Ok(t) => Some(t),
+                Err(e) => {
+                    warn!("System tray unavailable: {e}");
+                    None
+                }
             }
         };
 
@@ -134,6 +196,16 @@ impl MoodleDesktopApp {
             repaint_ctx.request_repaint();
         });
 
+        let demo_capture = capture_demo_dir.map(|out_dir| {
+            let _ = std::fs::create_dir_all(&out_dir);
+            DemoCaptureState {
+                out_dir,
+                scene_idx: 0,
+                settle_frames: 0,
+                awaiting_screenshot: false,
+            }
+        });
+
         let mut app = Self {
             rt,
             tx,
@@ -143,13 +215,13 @@ impl MoodleDesktopApp {
             tray,
             logo_texture,
             settings,
-            screen: if active_account.is_some() {
+            screen: if demo_mode || active_account.is_some() {
                 AppScreen::Workspace
             } else {
                 AppScreen::SiteSelector
             },
             active_tab: NavTab::Home,
-            allow_quit: false,
+            allow_quit: demo_mode,
             recent_sites,
             saved_accounts,
             active_account: None,
@@ -169,19 +241,125 @@ impl MoodleDesktopApp {
             last_poll_at: Instant::now(),
             toast: None,
             update_status: UpdateStatus::Idle,
-            update_banner_dismissed: false,
+            update_banner_dismissed: demo_mode,
             pending_activity: None,
+            demo_mode,
+            demo_capture,
         };
 
-        if let Some(acc) = active_account {
-            app.activate_account(acc, &cc.egui_ctx);
-        }
+        if demo_mode {
+            let (demo_acc, demo_ws) = demo::build_demo_session();
+            app.saved_accounts = vec![demo_acc.clone()];
+            app.active_account = Some(demo_acc);
+            app.workspace = demo_ws;
+            app.messages_state.selected_conversation_id = Some(demo::DEMO_PRIMARY_CONVERSATION_ID);
+            app.settings.dark_mode = false;
+        } else {
+            if let Some(acc) = active_account {
+                app.activate_account(acc, &cc.egui_ctx);
+            }
 
-        if app.settings.auto_check_updates {
-            app.check_for_updates(&cc.egui_ctx, false);
+            if app.settings.auto_check_updates {
+                app.check_for_updates(&cc.egui_ctx, false);
+            }
         }
 
         app
+    }
+
+    fn apply_demo_scene(&mut self, scene_idx: usize) {
+        match scene_idx {
+            0 => {
+                self.settings.dark_mode = false;
+                self.active_tab = NavTab::Home;
+            }
+            1 => {
+                self.settings.dark_mode = false;
+                self.active_tab = NavTab::Courses;
+                self.courses_state.selected_course_id = None;
+            }
+            2 => {
+                self.settings.dark_mode = false;
+                self.active_tab = NavTab::Courses;
+                self.courses_state.selected_course_id = Some(demo::DEMO_PRIMARY_COURSE_ID);
+                self.courses_state.detail_tab = Some(CourseDetailTab::Course);
+            }
+            3 => {
+                self.settings.dark_mode = false;
+                self.active_tab = NavTab::Courses;
+                self.courses_state.selected_course_id = Some(demo::DEMO_PRIMARY_COURSE_ID);
+                self.courses_state.detail_tab = Some(CourseDetailTab::Grades);
+            }
+            4 => {
+                self.settings.dark_mode = false;
+                self.active_tab = NavTab::Calendar;
+            }
+            5 => {
+                self.settings.dark_mode = true;
+                self.active_tab = NavTab::Messages;
+                self.messages_state.selected_conversation_id =
+                    Some(demo::DEMO_PRIMARY_CONVERSATION_ID);
+            }
+            6 => {
+                self.settings.dark_mode = true;
+                self.active_tab = NavTab::Home;
+            }
+            _ => {}
+        }
+    }
+
+    fn step_demo_capture(&mut self, ctx: &egui::Context) {
+        let Some(mut cap) = self.demo_capture.take() else {
+            return;
+        };
+
+        // Check if a screenshot event arrived from the previous frame.
+        if cap.awaiting_screenshot {
+            let maybe_img = ctx.input(|i| {
+                i.raw.events.iter().find_map(|e| match e {
+                    egui::Event::Screenshot { image, .. } => Some(image.clone()),
+                    _ => None,
+                })
+            });
+            if let Some(img) = maybe_img {
+                if let Some(filename) = DEMO_CAPTURE_SCENES.get(cap.scene_idx) {
+                    let out_path = cap.out_dir.join(filename);
+                    let w = img.width() as u32;
+                    let h = img.height() as u32;
+                    if let Some(rgba) = image::RgbaImage::from_raw(w, h, img.as_raw().to_vec()) {
+                        let _ = rgba.save(&out_path);
+                        info!("Saved demo screenshot {}", out_path.display());
+                    }
+                }
+                cap.scene_idx += 1;
+                cap.settle_frames = 0;
+                cap.awaiting_screenshot = false;
+                if cap.scene_idx >= DEMO_CAPTURE_SCENES.len() {
+                    self.allow_quit = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    return;
+                }
+            } else {
+                self.demo_capture = Some(cap);
+                ctx.request_repaint();
+                return;
+            }
+        }
+
+        if cap.scene_idx < DEMO_CAPTURE_SCENES.len() {
+            if cap.settle_frames == 0 {
+                self.apply_demo_scene(cap.scene_idx);
+            }
+            cap.settle_frames = cap.settle_frames.saturating_add(1);
+            if cap.settle_frames >= 5 {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(
+                    egui::UserData::default(),
+                ));
+                cap.awaiting_screenshot = true;
+            }
+            self.demo_capture = Some(cap);
+            ctx.request_repaint();
+        }
     }
 
     fn check_for_updates(&mut self, ctx: &egui::Context, manual: bool) {
@@ -1771,12 +1949,15 @@ impl eframe::App for MoodleDesktopApp {
         self.handle_tray_events(ctx);
         self.drain_events(ctx);
 
-        if self.active_account.is_some()
+        if !self.demo_mode
+            && self.active_account.is_some()
             && self.last_poll_at.elapsed()
                 >= Duration::from_secs(self.settings.poll_interval_secs.max(15))
         {
             self.sync_all(ctx, true);
         }
+
+        self.step_demo_capture(ctx);
 
         if let Some(t) = &self.toast {
             if Instant::now() >= t.expires_at {
