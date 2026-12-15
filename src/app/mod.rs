@@ -29,6 +29,11 @@ use crate::ui::courses::{
     CoursesViewState,
 };
 use crate::ui::home::{render_home, HomeAction, TimelineFilter};
+use crate::ui::icons::{paint_icon, Icon};
+use crate::ui::image_viewer::{
+    decode_image_bytes, render_image_viewer, ImageViewerAction, ImageViewerContent,
+    ImageViewerState,
+};
 use crate::ui::messages_view::{render_messages_view, MessagesAction, MessagesViewState};
 use crate::ui::more_view::{render_more_view, MoreAction};
 use crate::ui::notifications_view::{
@@ -39,7 +44,9 @@ use crate::ui::quiz_view::{
 };
 use crate::ui::site_selector::{render_site_selector, SiteSelectorAction, SiteSelectorState};
 use crate::ui::theme::{
-    apply_moodle_theme, configure_fonts, MOODLE_GREEN, MOODLE_ORANGE, MOODLE_RED,
+    apply_moodle_theme, configure_fonts, take_pending_image_preview, truncate_ellipsis,
+    ImagePreviewRequest, ImagePreviewSource, MoodlePalette, MOODLE_GREEN, MOODLE_ORANGE,
+    MOODLE_RED,
 };
 
 use self::events::AppEvent;
@@ -73,6 +80,7 @@ const DEMO_CAPTURE_SCENES: &[&str] = &[
     "05_calendar.png",
     "06_messages_dark.png",
     "07_dashboard_dark.png",
+    "08_assignment_rich.png",
 ];
 
 /// Top-level `eframe::App` coordinator for Moodle Desktop.
@@ -116,6 +124,8 @@ pub struct MoodleDesktopApp {
     update_status: UpdateStatus,
     update_banner_dismissed: bool,
     pending_activity: Option<MoodleActivityLink>,
+    image_viewer: Option<ImageViewerState>,
+    next_image_request_id: u64,
     demo_mode: bool,
     demo_capture: Option<DemoCaptureState>,
 }
@@ -243,6 +253,8 @@ impl MoodleDesktopApp {
             update_status: UpdateStatus::Idle,
             update_banner_dismissed: demo_mode,
             pending_activity: None,
+            image_viewer: None,
+            next_image_request_id: 1,
             demo_mode,
             demo_capture,
         };
@@ -303,6 +315,13 @@ impl MoodleDesktopApp {
             6 => {
                 self.settings.dark_mode = true;
                 self.active_tab = NavTab::Home;
+            }
+            7 => {
+                self.settings.dark_mode = false;
+                self.active_tab = NavTab::Courses;
+                self.courses_state.selected_course_id = Some(demo::DEMO_PRIMARY_COURSE_ID);
+                self.courses_state.detail_tab = Some(CourseDetailTab::Assignments);
+                self.courses_state.selected_assignment_id = Some(401);
             }
             _ => {}
         }
@@ -412,6 +431,232 @@ impl MoodleDesktopApp {
             is_error,
             expires_at: Instant::now() + Duration::from_secs(5),
         });
+    }
+
+    fn open_image_preview(&mut self, req: ImagePreviewRequest, ctx: &egui::Context) {
+        let req_id = self.next_image_request_id;
+        self.next_image_request_id = self.next_image_request_id.wrapping_add(1);
+        let source = req.source.clone();
+        self.image_viewer = Some(ImageViewerState::loading(req_id, req));
+
+        let tx = self.tx.clone();
+        let ctx_c = ctx.clone();
+        let client_opt = self.client.clone();
+
+        self.rt.spawn(async move {
+            let result = match source {
+                ImagePreviewSource::LocalFile(path) => tokio::task::spawn_blocking(move || {
+                    let bytes = std::fs::read(&path)
+                        .map_err(|e| format!("Could not read local image: {e}"))?;
+                    decode_image_bytes(&bytes)
+                })
+                .await
+                .unwrap_or_else(|e| Err(format!("Image decode task failed: {e}"))),
+                ImagePreviewSource::RemoteUrl(url) => {
+                    let bytes_res = if let Some(client) = client_opt {
+                        client.fetch_bytes(&url).await.map_err(|e| e.to_string())
+                    } else {
+                        async {
+                            let resp = reqwest::Client::new()
+                                .get(&url)
+                                .send()
+                                .await
+                                .map_err(|e| format!("Failed to fetch image: {e}"))?;
+                            if !resp.status().is_success() {
+                                return Err(format!("Image fetch failed (HTTP {})", resp.status()));
+                            }
+                            resp.bytes()
+                                .await
+                                .map(|b| b.to_vec())
+                                .map_err(|e| format!("Failed to read image bytes: {e}"))
+                        }
+                        .await
+                    };
+                    match bytes_res {
+                        Ok(bytes) => tokio::task::spawn_blocking(move || decode_image_bytes(&bytes))
+                            .await
+                            .unwrap_or_else(|e| Err(format!("Image decode task failed: {e}"))),
+                        Err(e) => Err(e),
+                    }
+                }
+            };
+
+            let _ = tx.send(AppEvent::ImagePreviewLoaded {
+                request_id: req_id,
+                result,
+            });
+            ctx_c.request_repaint();
+        });
+    }
+
+    /// Resolves the currently active editable assignment for window-level drag-and-drop uploads.
+    fn active_drop_assignment_target(&self) -> Option<(i64, String)> {
+        if self.screen != AppScreen::Workspace || self.active_tab != NavTab::Courses {
+            return None;
+        }
+        let cid = self.courses_state.selected_course_id?;
+        let assignments = self.workspace.course_assignments.get(&cid)?;
+
+        let is_editable = |aid: i64| -> bool {
+            match self
+                .workspace
+                .assignment_statuses
+                .get(&aid)
+                .and_then(|s| s.lastattempt.as_ref())
+            {
+                Some(attempt) => {
+                    let sub_status = attempt
+                        .submission
+                        .as_ref()
+                        .map(|s| s.status.as_str())
+                        .unwrap_or("new");
+                    attempt.canedit || attempt.cansubmit || sub_status != "submitted"
+                }
+                None => true,
+            }
+        };
+
+        if let Some(aid) = self.courses_state.selected_assignment_id {
+            if let Some(a) = assignments.iter().find(|a| a.id == aid) {
+                if is_editable(a.id) {
+                    return Some((a.id, a.name.clone()));
+                }
+            }
+        }
+
+        if self.courses_state.detail_tab == Some(CourseDetailTab::Assignments) {
+            if let Some(a) = assignments.iter().find(|a| is_editable(a.id)) {
+                return Some((a.id, a.name.clone()));
+            }
+        }
+
+        None
+    }
+
+    /// Handles OS file drag-and-drop hover overlays and drops onto the active assignment.
+    fn handle_file_drag_and_drop(&mut self, ctx: &egui::Context, pal: &MoodlePalette) {
+        if self.screen != AppScreen::Workspace {
+            return;
+        }
+
+        let (hovered, dropped) = ctx.input(|i| {
+            (
+                i.raw.hovered_files.clone(),
+                i.raw.dropped_files.clone(),
+            )
+        });
+
+        let target = self.active_drop_assignment_target();
+
+        if !hovered.is_empty() {
+            let screen = ctx.screen_rect();
+            let count = hovered.len();
+            egui::Area::new(egui::Id::new("moodle_file_drop_overlay"))
+                .order(egui::Order::Foreground)
+                .fixed_pos(screen.min)
+                .show(ctx, |ui| {
+                    let (rect, _) = ui.allocate_exact_size(screen.size(), egui::Sense::hover());
+                    ui.painter()
+                        .rect_filled(rect, 0.0, Color32::from_black_alpha(150));
+
+                    let card_w = 460.0_f32.min(screen.width() - 48.0);
+                    let card_h = 156.0_f32;
+                    let card_rect = egui::Rect::from_center_size(
+                        screen.center(),
+                        egui::Vec2::new(card_w, card_h),
+                    );
+                    let accent = if target.is_some() {
+                        MOODLE_ORANGE
+                    } else {
+                        pal.border
+                    };
+                    ui.painter().rect(
+                        card_rect,
+                        egui::CornerRadius::same(14),
+                        pal.bg_card,
+                        egui::Stroke::new(2.0_f32, accent),
+                        egui::StrokeKind::Inside,
+                    );
+
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(card_rect), |ui| {
+                        ui.vertical_centered(|ui| {
+                            ui.add_space(26.0);
+                            paint_icon(ui, Icon::Upload, 28.0, accent);
+                            ui.add_space(10.0);
+                            if let Some((_, ref assign_name)) = target {
+                                ui.label(
+                                    RichText::new(format!(
+                                        "Drop {count} file{} to attach to assignment",
+                                        if count == 1 { "" } else { "s" }
+                                    ))
+                                    .size(16.0)
+                                    .strong()
+                                    .color(pal.text_primary),
+                                );
+                                ui.add_space(4.0);
+                                ui.label(
+                                    RichText::new(truncate_ellipsis(assign_name, 54))
+                                        .size(13.0)
+                                        .color(MOODLE_ORANGE),
+                                );
+                            } else {
+                                ui.label(
+                                    RichText::new("Open a course assignment to drop files")
+                                        .size(15.0)
+                                        .strong()
+                                        .color(pal.text_primary),
+                                );
+                                ui.add_space(4.0);
+                                ui.label(
+                                    RichText::new(
+                                        "Select a course -> Assignments tab, then drop files here.",
+                                    )
+                                    .size(12.5)
+                                    .color(pal.text_muted),
+                                );
+                            }
+                        });
+                    });
+                });
+        }
+
+        if !dropped.is_empty() {
+            let paths: Vec<PathBuf> = dropped.into_iter().filter_map(|f| f.path).collect();
+            if paths.is_empty() {
+                return;
+            }
+            if let Some((aid, assign_name)) = target {
+                self.courses_state.detail_tab = Some(CourseDetailTab::Assignments);
+                self.courses_state.selected_assignment_id = Some(aid);
+                let entry = self.courses_state.staged_files.entry(aid).or_default();
+                let (added, skipped) = merge_staged_paths(entry, paths);
+                if added > 0 {
+                    let suffix = if skipped > 0 {
+                        format!(" ({skipped} skipped)")
+                    } else {
+                        String::new()
+                    };
+                    self.show_toast(
+                        format!(
+                            "Attached {added} file{} to {}{suffix}",
+                            if added == 1 { "" } else { "s" },
+                            truncate_ellipsis(&assign_name, 42)
+                        ),
+                        false,
+                    );
+                } else {
+                    self.show_toast(
+                        "No new files attached (folders and duplicates are skipped).",
+                        true,
+                    );
+                }
+            } else {
+                self.show_toast(
+                    "Open a course assignment first to drag & drop submission files.",
+                    true,
+                );
+            }
+        }
     }
 
     /// Navigates directly to a Moodle activity or course inside the app (never launching a browser).
@@ -1110,6 +1355,16 @@ impl MoodleDesktopApp {
                     }
                     Err(e) => self.show_toast(format!("Download failed: {e}"), true),
                 },
+                AppEvent::ImagePreviewLoaded { request_id, result } => {
+                    if let Some(viewer) = &mut self.image_viewer {
+                        if viewer.request_id == request_id {
+                            match result {
+                                Ok((rgba, w, h)) => viewer.set_decoded_image(ctx, rgba, w, h),
+                                Err(e) => viewer.content = ImageViewerContent::Error(e),
+                            }
+                        }
+                    }
+                }
                 AppEvent::NotificationActivated(target) => {
                     // Restore & bring window to foreground (even if hidden in system tray)
                     ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
@@ -2527,5 +2782,78 @@ impl eframe::App for MoodleDesktopApp {
                     });
             }
         }
+
+        // Window-level drag-and-drop overlay & file staging for assignments
+        self.handle_file_drag_and_drop(ctx, &pal);
+
+        // Pick up any image preview queued during this frame's UI pass (HTML <img>, attachments, staged files)
+        if let Some(req) = take_pending_image_preview(ctx) {
+            self.open_image_preview(req, ctx);
+        }
+
+        // Render in-app image preview lightbox modal when open
+        if let Some(viewer) = &mut self.image_viewer {
+            if let Some(act) = render_image_viewer(ctx, &pal, viewer) {
+                match act {
+                    ImageViewerAction::Close => {
+                        self.image_viewer = None;
+                    }
+                    ImageViewerAction::DownloadRemote { url, filename } => {
+                        self.handle_courses_action(
+                            CoursesAction::DownloadFile {
+                                url,
+                                filename,
+                                open_after: false,
+                            },
+                            ctx,
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Appends unique non-directory file paths to `existing`, returning `(added_count, skipped_count)`.
+fn merge_staged_paths(existing: &mut Vec<PathBuf>, incoming: Vec<PathBuf>) -> (usize, usize) {
+    let mut added = 0usize;
+    let mut skipped = 0usize;
+    for path in incoming {
+        if path.is_dir() || existing.iter().any(|p| p == &path) {
+            skipped += 1;
+            continue;
+        }
+        existing.push(path);
+        added += 1;
+    }
+    (added, skipped)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_merge_staged_paths_deduplicates_and_skips_dirs() {
+        let mut staged = vec![PathBuf::from("report.pdf")];
+        let temp_dir = std::env::temp_dir();
+        let incoming = vec![
+            PathBuf::from("report.pdf"),
+            PathBuf::from("solution.rs"),
+            temp_dir.clone(),
+            PathBuf::from("solution.rs"),
+            PathBuf::from("diagram.png"),
+        ];
+        let (added, skipped) = merge_staged_paths(&mut staged, incoming);
+        assert_eq!(added, 2);
+        assert_eq!(skipped, 3);
+        assert_eq!(
+            staged,
+            vec![
+                PathBuf::from("report.pdf"),
+                PathBuf::from("solution.rs"),
+                PathBuf::from("diagram.png"),
+            ]
+        );
     }
 }

@@ -37,6 +37,7 @@ pub enum Icon {
     Power,
     Eye,
     EyeOff,
+    Image,
     Cap,
 }
 
@@ -338,6 +339,15 @@ pub fn paint_icon_in_rect(painter: &egui::Painter, icon: Icon, rect: Rect, color
             painter.line_segment([p(0.18, 0.18), p(0.82, 0.82)], stroke);
             painter.line_segment([p(0.16, 0.50), p(0.36, 0.32)], stroke);
             painter.line_segment([p(0.64, 0.68), p(0.84, 0.50)], stroke);
+        }
+        Icon::Image => {
+            let box_rect = Rect::from_min_max(p(0.14, 0.20), p(0.86, 0.80));
+            painter.rect_stroke(box_rect, 2.5, stroke, egui::StrokeKind::Middle);
+            painter.circle_filled(p(0.34, 0.38), s * 0.065, color);
+            painter.line_segment([p(0.20, 0.74), p(0.44, 0.50)], stroke);
+            painter.line_segment([p(0.44, 0.50), p(0.58, 0.64)], stroke);
+            painter.line_segment([p(0.54, 0.60), p(0.68, 0.46)], stroke);
+            painter.line_segment([p(0.68, 0.46), p(0.82, 0.74)], stroke);
         }
         Icon::Cap => {
             // Graduation cap (Moodle emblem!)

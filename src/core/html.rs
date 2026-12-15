@@ -2,13 +2,16 @@ use scraper::{Html, Node};
 
 /// Structured blocks extracted from Moodle HTML content so pure-Rust egui
 /// can render course summaries, assignment briefs, forum posts, and notifications cleanly.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HtmlBlock {
     Heading(String),
     Paragraph(String),
     Bullet(String),
     Link { label: String, href: String },
     Quote(String),
+    CodeBlock { language: Option<String>, code: String },
+    Table { headers: Vec<String>, rows: Vec<Vec<String>> },
+    Image { src: String, alt: String },
 }
 
 /// Decodes HTML entities (`&nbsp;`, `&amp;`, `&quot;`, `&#39;`, etc.) and strips HTML tags,
@@ -163,6 +166,31 @@ fn walk_blocks(el: scraper::ElementRef<'_>, out: &mut Vec<HtmlBlock>) {
                             out.push(HtmlBlock::Quote(text));
                         }
                     }
+                    "pre" => {
+                        let language = extract_code_language(child_ref);
+                        let code = collect_code_text(child_ref);
+                        if !code.is_empty() {
+                            out.push(HtmlBlock::CodeBlock { language, code });
+                        }
+                    }
+                    "table" => {
+                        if let Some((headers, rows)) = parse_html_table(child_ref) {
+                            out.push(HtmlBlock::Table { headers, rows });
+                        }
+                    }
+                    "img" => {
+                        if let Some(src) = elem.attr("src").map(str::trim).filter(|s| !s.is_empty())
+                        {
+                            let alt = elem
+                                .attr("alt")
+                                .map(decode_moodle_text)
+                                .unwrap_or_default();
+                            out.push(HtmlBlock::Image {
+                                src: src.to_string(),
+                                alt,
+                            });
+                        }
+                    }
                     "a" => {
                         if let Some(href) = elem.attr("href") {
                             let label = inner_text(child_ref);
@@ -181,6 +209,26 @@ fn walk_blocks(el: scraper::ElementRef<'_>, out: &mut Vec<HtmlBlock>) {
                         let text = inner_text(child_ref);
                         if !text.is_empty() {
                             out.push(HtmlBlock::Paragraph(text));
+                        }
+                        if let Ok(sel) = scraper::Selector::parse("img[src]") {
+                            for img_el in child_ref.select(&sel) {
+                                if let Some(src) = img_el
+                                    .value()
+                                    .attr("src")
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                {
+                                    let alt = img_el
+                                        .value()
+                                        .attr("alt")
+                                        .map(decode_moodle_text)
+                                        .unwrap_or_default();
+                                    out.push(HtmlBlock::Image {
+                                        src: src.to_string(),
+                                        alt,
+                                    });
+                                }
+                            }
                         }
                         if let Ok(sel) = scraper::Selector::parse("a[href]") {
                             for link_el in child_ref.select(&sel) {
@@ -216,6 +264,142 @@ fn inner_text(el: scraper::ElementRef<'_>) -> String {
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+fn extract_code_language(pre_el: scraper::ElementRef<'_>) -> Option<String> {
+    let mut classes = Vec::new();
+    if let Some(c) = pre_el.value().attr("class") {
+        classes.push(c);
+    }
+    if let Ok(sel) = scraper::Selector::parse("code") {
+        if let Some(code_el) = pre_el.select(&sel).next() {
+            if let Some(c) = code_el.value().attr("class") {
+                classes.push(c);
+            }
+        }
+    }
+    for cls_list in classes {
+        for tok in cls_list.split_whitespace() {
+            if let Some(lang) = tok
+                .strip_prefix("language-")
+                .or_else(|| tok.strip_prefix("lang-"))
+            {
+                let clean = lang.trim();
+                if !clean.is_empty() {
+                    return Some(clean.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn collect_code_text(el: scraper::ElementRef<'_>) -> String {
+    fn walk_raw(node: scraper::ElementRef<'_>, out: &mut String) {
+        for child in node.children() {
+            match child.value() {
+                Node::Text(t) => out.push_str(t),
+                Node::Element(elem) => {
+                    if elem.name() == "br" {
+                        out.push('\n');
+                    } else if let Some(child_ref) = scraper::ElementRef::wrap(child) {
+                        walk_raw(child_ref, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let mut raw = String::new();
+    walk_raw(el, &mut raw);
+    let normalized = raw
+        .replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .replace('\u{00a0}', " ");
+    let trimmed = normalized.trim_matches('\n');
+    trimmed.to_string()
+}
+
+fn parse_html_table(table_el: scraper::ElementRef<'_>) -> Option<(Vec<String>, Vec<Vec<String>>)> {
+    let tr_sel = scraper::Selector::parse("tr").ok()?;
+    let mut headers: Vec<String> = Vec::new();
+    let mut rows: Vec<Vec<String>> = Vec::new();
+
+    for tr in table_el.select(&tr_sel) {
+        // Skip rows belonging to nested tables inside this table
+        let mut ancestor = tr.parent();
+        let mut inside_nested_table = false;
+        while let Some(anc) = ancestor {
+            if anc.id() == table_el.id() {
+                break;
+            }
+            if let Some(el) = anc.value().as_element() {
+                if el.name() == "table" {
+                    inside_nested_table = true;
+                    break;
+                }
+            }
+            ancestor = anc.parent();
+        }
+        if inside_nested_table {
+            continue;
+        }
+
+        let mut cells = Vec::new();
+        let mut all_th = true;
+        let mut has_cells = false;
+        for child in tr.children() {
+            let Some(cell_el) = scraper::ElementRef::wrap(child) else {
+                continue;
+            };
+            let tag = cell_el.value().name();
+            if tag == "th" || tag == "td" {
+                has_cells = true;
+                if tag != "th" {
+                    all_th = false;
+                }
+                cells.push(inner_text(cell_el));
+            }
+        }
+        if !has_cells || cells.iter().all(|c| c.is_empty()) {
+            continue;
+        }
+        if headers.is_empty() && all_th {
+            headers = cells;
+        } else {
+            rows.push(cells);
+        }
+    }
+
+    if headers.is_empty() && rows.is_empty() {
+        None
+    } else {
+        Some((headers, rows))
+    }
+}
+
+/// Returns `true` if a filename or MIME type represents an image supported by the in-app lightbox.
+pub fn is_previewable_image(filename: &str, mimetype: Option<&str>) -> bool {
+    if let Some(mime) = mimetype {
+        let m = mime.trim().to_ascii_lowercase();
+        if matches!(
+            m.as_str(),
+            "image/png" | "image/jpeg" | "image/jpg" | "image/gif" | "image/webp"
+        ) {
+            return true;
+        }
+    }
+    let clean = filename
+        .split('?')
+        .next()
+        .unwrap_or(filename)
+        .trim()
+        .to_ascii_lowercase();
+    matches!(
+        clean.rsplit('.').next(),
+        Some("png" | "jpg" | "jpeg" | "gif" | "webp")
+    )
 }
 
 /// Extracts readable structured blocks from Moodle Mobile Ionic/Angular HTML templates
@@ -464,5 +648,55 @@ mod tests {
             HtmlBlock::Bullet(t) => assert_eq!(t, "Percentage over taken sessions  ·  100.0%"),
             other => panic!("Unexpected block: {:?}", other),
         }
+    }
+
+    #[test]
+    fn test_parse_rich_html_table_code_and_image() {
+        let html = r#"
+            <h3>Complexity Summary</h3>
+            <table>
+              <thead><tr><th>Algorithm</th><th>Time</th></tr></thead>
+              <tbody>
+                <tr><td>Dijkstra (Binary Heap)</td><td>O((V + E) log V)</td></tr>
+                <tr><td>Bellman-Ford</td><td>O(V * E)</td></tr>
+              </tbody>
+            </table>
+            <pre><code class="language-rust">fn relax(d: &amp;mut [u64], u: usize, v: usize, w: u64) {
+    if d[u] + w &lt; d[v] {
+        d[v] = d[u] + w;
+    }
+}</code></pre>
+            <p>See graph diagram below: <img src="https://moodle.example.edu/pluginfile.php/12/graph.png" alt="Shortest path diagram" /></p>
+        "#;
+        let blocks = parse_html_blocks(html);
+        assert!(matches!(&blocks[0], HtmlBlock::Heading(h) if h == "Complexity Summary"));
+        assert!(matches!(
+            &blocks[1],
+            HtmlBlock::Table { headers, rows }
+            if headers == &vec!["Algorithm".to_string(), "Time".to_string()]
+                && rows.len() == 2
+                && rows[0][0] == "Dijkstra (Binary Heap)"
+        ));
+        assert!(matches!(
+            &blocks[2],
+            HtmlBlock::CodeBlock { language, code }
+            if language.as_deref() == Some("rust")
+                && code.contains("fn relax(d: &mut [u64]")
+                && code.contains("\n    if d[u] + w < d[v] {")
+        ));
+        assert!(blocks.iter().any(|b| matches!(
+            b,
+            HtmlBlock::Image { src, alt }
+            if src.ends_with("/graph.png") && alt == "Shortest path diagram"
+        )));
+    }
+
+    #[test]
+    fn test_is_previewable_image() {
+        assert!(is_previewable_image("diagram.PNG", None));
+        assert!(is_previewable_image("photo.jpeg?forcedownload=1", None));
+        assert!(is_previewable_image("blob", Some("image/webp")));
+        assert!(!is_previewable_image("syllabus.pdf", Some("application/pdf")));
+        assert!(!is_previewable_image("archive.zip", None));
     }
 }

@@ -448,7 +448,13 @@ pub fn build_demo_session() -> (SavedAccount, WorkspaceState) {
             cmid: 3012,
             course: 101,
             name: "Lab 4: Shortest Paths & Dijkstra Implementation".into(),
-            intro: "<p>Implement Dijkstra's algorithm with a binary heap and compare runtime against Bellman-Ford on sparse and dense graphs. Attach your source archive and a 2-page PDF report.</p>".into(),
+            intro: concat!(
+                "<p>Implement Dijkstra's algorithm with a binary heap and compare runtime against Bellman-Ford on sparse and dense graphs. Attach your source archive and a 2-page PDF report.</p>",
+                "<table><thead><tr><th>Graph Dataset</th><th>Vertices</th><th>Edges</th><th>Target Time</th></tr></thead>",
+                "<tbody><tr><td>Campus Road Net</td><td>25,000</td><td>62,400</td><td>&lt; 15 ms</td></tr>",
+                "<tr><td>Metro Grid</td><td>100,000</td><td>398,000</td><td>&lt; 80 ms</td></tr></tbody></table>",
+                "<pre><code class=\"language-rust\">fn relax(dist: &amp;mut [u64], u: usize, v: usize, w: u64) -&gt; bool {\n    if dist[u].saturating_add(w) &lt; dist[v] {\n        dist[v] = dist[u] + w;\n        return true;\n    }\n    false\n}</code></pre>"
+            ).into(),
             duedate: now + 18 * hour,
             allowsubmissionsfromdate: now - 7 * day,
             grade: 100,

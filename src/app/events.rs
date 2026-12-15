@@ -89,6 +89,10 @@ pub enum AppEvent {
         open_after: bool,
         result: Result<(), String>,
     },
+    ImagePreviewLoaded {
+        request_id: u64,
+        result: Result<(Vec<u8>, usize, usize), String>,
+    },
     /// Emitted when the user clicks a Windows/OS desktop toast notification.
     NotificationActivated(NotificationTarget),
     /// Emitted after resolving a `cmid` via `core_course_get_course_module` for in-app deep linking.

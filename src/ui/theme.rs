@@ -1,12 +1,12 @@
 use chrono::{Local, TimeZone, Utc};
 use egui::{
-    Align2, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Frame, Margin,
-    Pos2, Rect, Response, RichText, Sense, Stroke, Ui, Vec2,
+    Align, Align2, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Frame,
+    Layout, Margin, Pos2, Rect, Response, RichText, Sense, Stroke, Ui, Vec2,
 };
 
 use crate::core::html::{parse_html_blocks, HtmlBlock};
 
-use super::icons::{paint_icon_in_rect, Icon};
+use super::icons::{paint_icon, paint_icon_in_rect, Icon};
 
 pub const MOODLE_ORANGE: Color32 = Color32::from_rgb(249, 128, 18);
 pub const MOODLE_ORANGE_HOVER: Color32 = Color32::from_rgb(232, 114, 10);
@@ -507,6 +507,43 @@ pub fn format_filesize(bytes: i64) -> String {
     }
 }
 
+/// Source for the in-app image preview lightbox.
+#[derive(Debug, Clone)]
+pub enum ImagePreviewSource {
+    RemoteUrl(String),
+    LocalFile(std::path::PathBuf),
+}
+
+/// Request queued from any view (HTML `<img>`, attachments, course files, or staged uploads)
+/// to open the in-app image lightbox.
+#[derive(Debug, Clone)]
+pub struct ImagePreviewRequest {
+    pub title: String,
+    pub source: ImagePreviewSource,
+}
+
+fn image_preview_slot_id() -> egui::Id {
+    egui::Id::new("moodle_pending_image_preview")
+}
+
+/// Queues an image preview request to be picked up by the top-level app lightbox.
+pub fn request_image_preview(ctx: &egui::Context, req: ImagePreviewRequest) {
+    ctx.data_mut(|d| {
+        d.insert_temp(image_preview_slot_id(), req);
+    });
+}
+
+/// Takes any pending image preview request queued during the current UI pass.
+pub fn take_pending_image_preview(ctx: &egui::Context) -> Option<ImagePreviewRequest> {
+    ctx.data_mut(|d| {
+        let req = d.get_temp::<ImagePreviewRequest>(image_preview_slot_id());
+        if req.is_some() {
+            d.remove::<ImagePreviewRequest>(image_preview_slot_id());
+        }
+        req
+    })
+}
+
 pub fn render_html(ui: &mut Ui, pal: &MoodlePalette, html: &str) {
     let _ = render_html_with_link_handler(ui, pal, html, false);
 }
@@ -526,7 +563,7 @@ fn render_html_with_link_handler(
 ) -> Option<String> {
     let mut clicked_internal_href: Option<String> = None;
     let blocks = parse_html_blocks(html);
-    for block in blocks {
+    for (block_idx, block) in blocks.into_iter().enumerate() {
         match block {
             HtmlBlock::Heading(text) => {
                 ui.add_space(3.0);
@@ -561,6 +598,161 @@ fn render_html_with_link_handler(
                                 .color(pal.text_secondary),
                         );
                     });
+            }
+            HtmlBlock::CodeBlock { language, code } => {
+                ui.add_space(4.0);
+                let code_bg = if ui.visuals().dark_mode {
+                    Color32::from_rgb(18, 22, 29)
+                } else {
+                    Color32::from_rgb(245, 247, 250)
+                };
+                Frame::NONE
+                    .fill(code_bg)
+                    .stroke(Stroke::new(1.0_f32, pal.border))
+                    .corner_radius(CornerRadius::same(7))
+                    .inner_margin(Margin::symmetric(10, 8))
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            if let Some(lang) = &language {
+                                pill_badge(ui, lang, pal.bg_card, pal.text_muted);
+                            } else {
+                                ui.label(
+                                    RichText::new("Code")
+                                        .size(11.0)
+                                        .strong()
+                                        .color(pal.text_muted),
+                                );
+                            }
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if ui
+                                    .add(
+                                        egui::Button::new(
+                                            RichText::new("Copy")
+                                                .size(11.0)
+                                                .color(pal.text_secondary),
+                                        )
+                                        .fill(pal.bg_card)
+                                        .stroke(Stroke::new(1.0_f32, pal.border))
+                                        .corner_radius(CornerRadius::same(5)),
+                                    )
+                                    .clicked()
+                                {
+                                    ui.ctx().copy_text(code.clone());
+                                }
+                            });
+                        });
+                        ui.add_space(6.0);
+                        egui::ScrollArea::horizontal()
+                            .id_salt(("html_code", block_idx, code.len()))
+                            .show(ui, |ui| {
+                                ui.label(
+                                    RichText::new(&code)
+                                        .font(FontId::monospace(12.0))
+                                        .color(pal.text_primary),
+                                );
+                            });
+                    });
+                ui.add_space(4.0);
+            }
+            HtmlBlock::Table { headers, rows } => {
+                ui.add_space(4.0);
+                let col_count = headers
+                    .len()
+                    .max(rows.iter().map(Vec::len).max().unwrap_or(0));
+                if col_count > 0 {
+                    Frame::NONE
+                        .fill(pal.bg_card)
+                        .stroke(Stroke::new(1.0_f32, pal.border))
+                        .corner_radius(CornerRadius::same(7))
+                        .inner_margin(Margin::same(8))
+                        .show(ui, |ui| {
+                            egui::ScrollArea::horizontal()
+                                .id_salt(("html_table", block_idx, col_count, rows.len()))
+                                .show(ui, |ui| {
+                                    egui::Grid::new(("html_table_grid", block_idx, col_count))
+                                        .striped(true)
+                                        .spacing([14.0, 6.0])
+                                        .min_col_width(60.0)
+                                        .show(ui, |ui| {
+                                            if !headers.is_empty() {
+                                                for col_idx in 0..col_count {
+                                                    let cell = headers
+                                                        .get(col_idx)
+                                                        .map(String::as_str)
+                                                        .unwrap_or("");
+                                                    ui.label(
+                                                        RichText::new(cell)
+                                                            .size(12.5)
+                                                            .strong()
+                                                            .color(pal.text_primary),
+                                                    );
+                                                }
+                                                ui.end_row();
+                                            }
+                                            for row in &rows {
+                                                for col_idx in 0..col_count {
+                                                    let cell = row
+                                                        .get(col_idx)
+                                                        .map(String::as_str)
+                                                        .unwrap_or("");
+                                                    ui.label(
+                                                        RichText::new(cell)
+                                                            .size(12.5)
+                                                            .color(pal.text_secondary),
+                                                    );
+                                                }
+                                                ui.end_row();
+                                            }
+                                        });
+                                });
+                        });
+                }
+                ui.add_space(4.0);
+            }
+            HtmlBlock::Image { src, alt } => {
+                ui.add_space(4.0);
+                let label = if !alt.is_empty() {
+                    alt.clone()
+                } else {
+                    src.rsplit('/')
+                        .next()
+                        .and_then(|s| s.split('?').next())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("Embedded image")
+                        .to_string()
+                };
+                Frame::NONE
+                    .fill(pal.bg_subtle)
+                    .stroke(Stroke::new(1.0_f32, pal.border))
+                    .corner_radius(CornerRadius::same(7))
+                    .inner_margin(Margin::symmetric(10, 6))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            paint_icon(ui, Icon::Image, 15.0, MOODLE_ORANGE);
+                            ui.add_space(4.0);
+                            ui.label(
+                                RichText::new(truncate_ellipsis(&label, 52))
+                                    .size(12.5)
+                                    .color(pal.text_primary),
+                            );
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if secondary_icon_button(ui, pal, Icon::Eye, "Preview")
+                                    .on_hover_text(&src)
+                                    .clicked()
+                                {
+                                    request_image_preview(
+                                        ui.ctx(),
+                                        ImagePreviewRequest {
+                                            title: label.clone(),
+                                            source: ImagePreviewSource::RemoteUrl(src.clone()),
+                                        },
+                                    );
+                                }
+                            });
+                        });
+                    });
+                ui.add_space(4.0);
             }
             HtmlBlock::Link { label, href } => {
                 let is_moodle_link = intercept_moodle_links

@@ -12,7 +12,8 @@ use crate::api::{
     SubmissionStatusResponse,
 };
 use crate::core::html::{
-    decode_moodle_text, format_moodle_status, parse_mobile_template_blocks, HtmlBlock,
+    decode_moodle_text, format_moodle_status, is_previewable_image, parse_mobile_template_blocks,
+    HtmlBlock,
 };
 
 use super::icons::{paint_icon, paint_icon_in_rect, Icon};
@@ -23,7 +24,8 @@ use super::quiz_view::{
 use super::theme::{
     compact_card_frame, course_banner_color, format_filesize, format_relative_due,
     format_timestamp, icon_only_button, module_badge_style, pill_badge, primary_button,
-    primary_icon_button, render_html, secondary_button, secondary_icon_button, truncate_ellipsis,
+    primary_icon_button, render_html, request_image_preview, secondary_button,
+    secondary_icon_button, truncate_ellipsis, ImagePreviewRequest, ImagePreviewSource,
     MoodlePalette, MOODLE_BLUE, MOODLE_GREEN, MOODLE_ORANGE, MOODLE_RED,
 };
 
@@ -1755,6 +1757,27 @@ fn render_module_row(
                                                                     },
                                                                 );
                                                             }
+                                                            if is_previewable_image(
+                                                                &file.filename,
+                                                                file.mimetype.as_deref(),
+                                                            ) && secondary_icon_button(
+                                                                ui,
+                                                                pal,
+                                                                Icon::Eye,
+                                                                "Preview",
+                                                            )
+                                                            .clicked()
+                                                            {
+                                                                request_image_preview(
+                                                                    ui.ctx(),
+                                                                    ImagePreviewRequest {
+                                                                        title: file.filename.clone(),
+                                                                        source: ImagePreviewSource::RemoteUrl(
+                                                                            furl.clone(),
+                                                                        ),
+                                                                    },
+                                                                );
+                                                            }
                                                         }
                                                     }
                                                 },
@@ -2057,6 +2080,46 @@ fn render_activity_plugin_panel(
                                         let _ = open::that(&href);
                                     }
                                 }
+                                HtmlBlock::CodeBlock { code, .. } => {
+                                    ui.label(
+                                        RichText::new(code)
+                                            .font(FontId::monospace(12.0))
+                                            .color(pal.text_primary),
+                                    );
+                                }
+                                HtmlBlock::Table { headers, rows } => {
+                                    if !headers.is_empty() {
+                                        ui.label(
+                                            RichText::new(headers.join("  ·  "))
+                                                .size(12.0)
+                                                .strong()
+                                                .color(pal.text_primary),
+                                        );
+                                    }
+                                    for row in rows {
+                                        ui.label(
+                                            RichText::new(row.join("  ·  "))
+                                                .size(12.0)
+                                                .color(pal.text_secondary),
+                                        );
+                                    }
+                                }
+                                HtmlBlock::Image { src, alt } => {
+                                    let title = if alt.is_empty() {
+                                        "Embedded image".to_string()
+                                    } else {
+                                        alt
+                                    };
+                                    if secondary_icon_button(ui, pal, Icon::Eye, &title).clicked() {
+                                        request_image_preview(
+                                            ui.ctx(),
+                                            ImagePreviewRequest {
+                                                title,
+                                                source: ImagePreviewSource::RemoteUrl(src),
+                                            },
+                                        );
+                                    }
+                                }
                             }
                         }
                     }
@@ -2163,6 +2226,17 @@ fn render_assignment_card(
                         .size(12.5)
                         .color(pal.text_secondary),
                     );
+                    if is_previewable_image(&att.filename, att.mimetype.as_deref())
+                        && secondary_icon_button(ui, pal, Icon::Eye, "Preview").clicked()
+                    {
+                        request_image_preview(
+                            ui.ctx(),
+                            ImagePreviewRequest {
+                                title: decode_moodle_text(&att.filename),
+                                source: ImagePreviewSource::RemoteUrl(att.fileurl.clone()),
+                            },
+                        );
+                    }
                     if secondary_icon_button(ui, pal, Icon::Download, "Open").clicked() {
                         action = Some(CoursesAction::DownloadFile {
                             url: att.fileurl.clone(),
@@ -2280,6 +2354,29 @@ fn render_assignment_card(
                                                                 filename: f.filename.clone(),
                                                                 open_after: true,
                                                             });
+                                                    }
+                                                    if !f.fileurl.is_empty()
+                                                        && is_previewable_image(&f.filename, None)
+                                                        && secondary_icon_button(
+                                                            ui,
+                                                            pal,
+                                                            Icon::Eye,
+                                                            "Preview",
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        request_image_preview(
+                                                            ui.ctx(),
+                                                            ImagePreviewRequest {
+                                                                title: decode_moodle_text(
+                                                                    &f.filename,
+                                                                ),
+                                                                source:
+                                                                    ImagePreviewSource::RemoteUrl(
+                                                                        f.fileurl.clone(),
+                                                                    ),
+                                                            },
+                                                        );
                                                     }
                                                 },
                                             );
@@ -2417,6 +2514,31 @@ fn render_assignment_card(
                                                                         },
                                                                     );
                                                                 }
+                                                                if !f.fileurl.is_empty()
+                                                                    && is_previewable_image(
+                                                                        &f.filename,
+                                                                        None,
+                                                                    )
+                                                                    && secondary_icon_button(
+                                                                        ui,
+                                                                        pal,
+                                                                        Icon::Eye,
+                                                                        "Preview",
+                                                                    )
+                                                                    .clicked()
+                                                                {
+                                                                    request_image_preview(
+                                                                        ui.ctx(),
+                                                                        ImagePreviewRequest {
+                                                                            title: decode_moodle_text(
+                                                                                &f.filename,
+                                                                            ),
+                                                                            source: ImagePreviewSource::RemoteUrl(
+                                                                                f.fileurl.clone(),
+                                                                            ),
+                                                                        },
+                                                                    );
+                                                                }
                                                             },
                                                         );
                                                     });
@@ -2470,7 +2592,7 @@ fn render_assignment_card(
                                 if let Some(files) = state.staged_files.get(&assign.id) {
                                     if files.is_empty() {
                                         ui.label(
-                                            RichText::new("No files attached yet. Click \"Choose File(s)...\" to attach files from your PC.")
+                                            RichText::new("No files attached yet. Drag & drop files here or click \"Choose File(s)...\" to attach files from your PC.")
                                                 .size(12.0)
                                                 .color(pal.text_muted),
                                         );
@@ -2520,6 +2642,25 @@ fn render_assignment_card(
                                                                 {
                                                                     remove_idx = Some(idx);
                                                                 }
+                                                                if is_previewable_image(fname, None)
+                                                                    && secondary_icon_button(
+                                                                        ui,
+                                                                        pal,
+                                                                        Icon::Eye,
+                                                                        "Preview",
+                                                                    )
+                                                                    .clicked()
+                                                                {
+                                                                    request_image_preview(
+                                                                        ui.ctx(),
+                                                                        ImagePreviewRequest {
+                                                                            title: fname.to_string(),
+                                                                            source: ImagePreviewSource::LocalFile(
+                                                                                path.clone(),
+                                                                            ),
+                                                                        },
+                                                                    );
+                                                                }
                                                             },
                                                         );
                                                     });
@@ -2529,7 +2670,7 @@ fn render_assignment_card(
                                     }
                                 } else {
                                     ui.label(
-                                        RichText::new("No files attached yet. Click \"Choose File(s)...\" to attach files from your PC.")
+                                        RichText::new("No files attached yet. Drag & drop files here or click \"Choose File(s)...\" to attach files from your PC.")
                                             .size(12.0)
                                             .color(pal.text_muted),
                                     );

@@ -813,6 +813,25 @@ impl MoodleClient {
         format!("{rewritten}{sep}token={}", urlencoding::encode(&self.token))
     }
 
+    pub async fn fetch_bytes(&self, file_url: &str) -> Result<Vec<u8>> {
+        let url = if file_url.starts_with(&self.base_url) || file_url.contains("pluginfile.php") {
+            self.authed_url(file_url)
+        } else {
+            file_url.to_string()
+        };
+        let resp = self
+            .http
+            .get(&url)
+            .send()
+            .await
+            .context("Failed to fetch file from Moodle")?;
+        if !resp.status().is_success() {
+            return Err(anyhow!("Fetch failed with HTTP {}", resp.status()));
+        }
+        let bytes = resp.bytes().await.context("Failed to read file bytes")?;
+        Ok(bytes.to_vec())
+    }
+
     pub async fn download_file(&self, file_url: &str, dest_path: &Path) -> Result<()> {
         let url = self.authed_url(file_url);
         let resp = self

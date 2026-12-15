@@ -2,6 +2,7 @@ pub mod calendar;
 pub mod courses;
 pub mod home;
 pub mod icons;
+pub mod image_viewer;
 pub mod messages_view;
 pub mod more_view;
 pub mod notifications_view;
