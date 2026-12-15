@@ -13,7 +13,7 @@
 
 set -euo pipefail
 
-VERSION="${1:-1.1.0}"
+VERSION="${1:-1.2.0}"
 BINARY_PATH="${2:-target/release/moodle-desktop}"
 OUT_DIR="${3:-dist}"
 ARCH_LABEL="${4:-universal}"

@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 and [Conventional Commits](https://www.conventionalcommits.org/).
 
+## [1.2.0] - 2026-12-15
+
+### Added
+- **Silent In-App Self-Update & Auto-Relaunch**: Updating or switching between Official and Nightly tracks now downloads the SHA-256-verified binary/bundle, swaps it in-place, and restarts **Moodle** automatically — no external setup wizard.
+- **Strict No-Downgrade Track Switching**: Removed manual version downgrading so users cleanly upgrade forward or switch between **Official (Stable)** and **Nightly (Every Commit)**.
+
+### Fixed
+- **Unified Input Surface Colors**: Matched the **Sync interval** box/slider and all dropdown/text input fills (`widgets.inactive`, `hovered`, `open`) to `bg_input` for 1:1 visual consistency with the Downloads folder input.
+- **Settings Card Width Clamp**: Locked max width on Settings cards and the inner download status container so long filenames never overlap the adjacent column.
+
 ## [1.1.1] - 2026-12-15
 
 ### Added
