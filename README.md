@@ -44,11 +44,12 @@ Nightly builds of `main` publish as a rolling pre-release tagged `nightly`. You 
 
 - Searchable course grid with `All`, `In progress`, `Future`, `Past`, and `Starred` filters
 - Two-column course view: sections and modules on the left; deadlines, grades snapshot, quick assignment links, and course info on the right
-- Files and folders (one-click Download / Save & Open), Pages, Forums (read threads and post replies), Attendance (`mod_attendance`), and manual completion toggles
+- Files and folders (one-click Download / Save & Open + in-app image preview lightbox), Pages, Forums (read threads and post replies), Attendance (`mod_attendance`), and manual completion toggles
+- Rich Moodle HTML rendering with formatted tables, monospace code blocks with copy buttons, and inline image previews
 
 **Assignments and quizzes**
 
-- Native assignment file uploads via your OS file picker (`rfd`), draft saving, and submit-for-grading without opening a browser
+- Native assignment file uploads via drag-and-drop or your OS file picker (`rfd`), draft saving, and submit-for-grading without opening a browser
 - Graded feedback cards with teacher comments, feedback files, and annotated PDFs
 - Native interactive quiz runner with live countdown timer, pagination, Save Progress, Submit & Finish, and graded attempt review
 - Supports single-choice, multi-select, true/false, short answer, numerical, essay, and matching questions — plus a one-click browser fallback for custom question types
