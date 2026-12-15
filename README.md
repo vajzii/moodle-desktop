@@ -225,13 +225,3 @@ Uses Rust's bundled `stable-x86_64-pc-windows-gnu` / `x86_64-pc-windows-gnullvm`
 [MIT](LICENSE)
 
 > **Third-party icon notice:** The embedded Moodle logo icon is used solely for identification of the Moodle platform. All Moodle trademarks belong to Moodle Pty Ltd.
-
-## Star History
-
-<a href="https://www.star-history.com/?repos=vajzii%2Fmoodle-desktop&type=date&legend=bottom-right">
- <picture>
-   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=vajzii/moodle-desktop&type=date&theme=dark&legend=bottom-right" />
-   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=vajzii/moodle-desktop&type=date&legend=bottom-right" />
-   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=vajzii/moodle-desktop&type=date&legend=bottom-right" />
- </picture>
-</a>
