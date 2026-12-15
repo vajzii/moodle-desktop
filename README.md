@@ -49,6 +49,24 @@ Every GitHub Release ships native installers with the Moodle app icon, custom in
 
 Every release publishes `SHA256SUMS.txt` checksums (verified automatically by the in-app updater). See [`docs/SIGNING.md`](docs/SIGNING.md) to enable automated Windows Authenticode signing and Apple Developer ID notarization via GitHub Actions secrets.
 
+### macOS Gatekeeper Notice ("Apple could not verify…")
+
+Because this is an independent open-source build without a paid Apple Developer ID notarization certificate, macOS Gatekeeper may display *"Apple could not verify `moodle-desktop-macos-universal-installer.pkg` is free of malware"* on first launch. To open it safely:
+
+- **Via System Settings (recommended):**
+  1. Double-click the downloaded `.pkg` installer and click **Done** on the warning dialog.
+  2. Open **System Settings → Privacy & Security**, scroll down to **Security**, and click **Open Anyway**.
+  3. *(If prompted again when first opening `Moodle.app`, repeat step 2 once for the app.)*
+- **Via Terminal:**
+  ```bash
+  xattr -d com.apple.quarantine ~/Downloads/moodle-desktop-macos-universal-installer.pkg
+  open ~/Downloads/moodle-desktop-macos-universal-installer.pkg
+  ```
+  If you used the `.dmg` or are prompted when launching the app, clear quarantine on the installed bundle:
+  ```bash
+  xattr -cr "/Applications/Moodle.app"
+  ```
+
 ### Command-Line Flags
 - `--minimized` / `-m`: Starts hidden directly in the system tray (used automatically by Start-on-Login).
 - `--version` / `-V`: Prints the application version and exits.
