@@ -2,7 +2,7 @@
 
 use egui::{Align2, Color32, CornerRadius, FontId, Pos2, Rect, RichText, Sense, Ui, Vec2};
 
-use crate::core::SavedAccount;
+use crate::core::{SavedAccount, BUILD_VERSION_LABEL};
 use crate::ui::icons::{paint_icon_in_rect, Icon};
 use crate::ui::theme::{
     initials_from_name, moodle_logo_badge, truncate_ellipsis, MoodlePalette, MOODLE_GREEN,
@@ -209,10 +209,11 @@ impl SidebarView {
             ui.add_space(2.0);
         }
 
-        // Fixed-height bottom user status card (guaranteed inside visible bounds)
+        // Fixed-height bottom user status card + build version footer (guaranteed inside visible bounds)
         if let Some(acc) = active_account {
             let card_h = 52.0;
-            let remaining = (ui.available_height() - card_h - 4.0).max(8.0);
+            let ver_h = 16.0;
+            let remaining = (ui.available_height() - card_h - ver_h - 8.0).max(8.0);
             ui.add_space(remaining);
 
             let row_w = ui.available_width();
@@ -261,6 +262,18 @@ impl SidebarView {
                         "Alerts paused"
                     },
                     FontId::proportional(10.5),
+                    pal.text_muted,
+                );
+            }
+
+            ui.add_space(4.0);
+            let (ver_rect, _) = ui.allocate_exact_size(Vec2::new(row_w, ver_h), Sense::hover());
+            if ui.is_rect_visible(ver_rect) {
+                ui.painter().text(
+                    ver_rect.center(),
+                    Align2::CENTER_CENTER,
+                    BUILD_VERSION_LABEL,
+                    FontId::proportional(10.0),
                     pal.text_muted,
                 );
             }

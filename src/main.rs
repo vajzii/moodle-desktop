@@ -18,7 +18,11 @@ use crate::core::tray::generate_moodle_icon_rgba;
 fn main() -> eframe::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--version" || a == "-V") {
-        println!("Moodle Desktop {} (unofficial)", env!("CARGO_PKG_VERSION"));
+        println!(
+            "Moodle Desktop {} [commit: {}] (unofficial)",
+            env!("MOODLE_BUILD_VERSION_LABEL"),
+            env!("MOODLE_BUILD_SHA")
+        );
         return Ok(());
     }
     if args.iter().any(|a| a == "--help" || a == "-h") {
@@ -29,7 +33,7 @@ fn main() -> eframe::Result<()> {
                -m, --minimized   Start hidden in the system tray\n  \
                -V, --version     Print version and exit\n  \
                -h, --help        Print this help message and exit",
-            env!("CARGO_PKG_VERSION")
+            env!("MOODLE_BUILD_VERSION_LABEL")
         );
         return Ok(());
     }
