@@ -242,6 +242,29 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Extract What's New from CHANGELOG.md
+        id: notes
+        run: |
+          VER="${GITHUB_REF_NAME#v}"
+          NOTES="$(awk -v ver="## [${VER}]" '
+            index($0, ver) == 1 { capture=1; next }
+            capture && /^## \[/ { exit }
+            capture { print }
+          ' CHANGELOG.md)"
+          if [ -z "${NOTES}" ]; then
+            NOTES="- Latest official release improvements and bug fixes."
+          fi
+          {
+            echo "whats_new<<EOF"
+            echo "${NOTES}"
+            echo "EOF"
+          } >> "${GITHUB_OUTPUT}"
+
       - name: Download all platform installers
         uses: actions/download-artifact@v4
         with:
@@ -261,9 +284,8 @@ jobs:
           make_latest: true
           generate_release_notes: true
           body: |
-            > **Disclaimer:** Unofficial, community-built pure-Rust desktop client for Moodle. Not affiliated with or endorsed by Moodle Pty Ltd (Moodle HQ).
-
-            **Release Track:** Official (Stable)
+            ### What's New
+            ${{ steps.notes.outputs.whats_new }}
 
             ### Installers & Downloads
 
@@ -276,6 +298,8 @@ jobs:
 
             All release assets include SHA-256 checksums in `SHA256SUMS.txt`, automatically verified by the built-in auto-updater.
 
+            > **Disclaimer:** Unofficial, community-built pure-Rust desktop client for Moodle. Not affiliated with or endorsed by Moodle Pty Ltd (Moodle HQ).
+            >
             > **macOS Gatekeeper Notice:** Because community builds are not notarized with a paid Apple Developer ID, macOS may show *"Apple could not verify ... is free of malware"*. To open the installer: double-click the `.pkg` (click **Done**), then go to **System Settings → Privacy & Security → Security → Open Anyway** — or run `xattr -d com.apple.quarantine ~/Downloads/moodle-desktop-macos-universal-installer.pkg` in Terminal (and `xattr -cr "/Applications/Moodle.app"` if prompted on first launch).
           files: dist/*
 
@@ -288,15 +312,19 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
-          fetch-depth: 2
+          fetch-depth: 10
 
       - name: Move rolling nightly tag to latest main commit
         id: meta
         run: |
           SHORT_SHA="${GITHUB_SHA:0:7}"
-          COMMIT_MSG="$(git log -1 --pretty=%s)"
+          RECENT_COMMITS="$(git log -n 5 --pretty=format:'- %s')"
           echo "short_sha=${SHORT_SHA}" >> "${GITHUB_OUTPUT}"
-          echo "commit_msg=${COMMIT_MSG}" >> "${GITHUB_OUTPUT}"
+          {
+            echo "recent_commits<<EOF"
+            echo "${RECENT_COMMITS}"
+            echo "EOF"
+          } >> "${GITHUB_OUTPUT}"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git tag -f nightly "${GITHUB_SHA}"
@@ -322,11 +350,11 @@ jobs:
           prerelease: true
           make_latest: false
           body: |
-            > **Disclaimer:** Unofficial, community-built pure-Rust desktop client for Moodle. Not affiliated with or endorsed by Moodle Pty Ltd (Moodle HQ).
+            ### What's New
+            ${{ steps.meta.outputs.recent_commits }}
 
             **Release Track:** Nightly (automatically rebuilt after every commit on `main`)
             Commit: `${{ github.sha }}`
-            Latest change: `${{ steps.meta.outputs.commit_msg }}`
 
             Switch between **Official** and **Nightly** builds anytime inside **More & Settings → Software Updates**.
 
@@ -341,5 +369,7 @@ jobs:
 
             SHA-256 checksums are included in `SHA256SUMS.txt` and verified automatically by the in-app updater.
 
+            > **Disclaimer:** Unofficial, community-built pure-Rust desktop client for Moodle. Not affiliated with or endorsed by Moodle Pty Ltd (Moodle HQ).
+            >
             > **macOS Gatekeeper Notice:** Because community builds are not notarized with a paid Apple Developer ID, macOS may show *"Apple could not verify ... is free of malware"*. To open the installer: double-click the `.pkg` (click **Done**), then go to **System Settings → Privacy & Security → Security → Open Anyway** — or run `xattr -d com.apple.quarantine ~/Downloads/moodle-desktop-macos-universal-installer.pkg` in Terminal (and `xattr -cr "/Applications/Moodle.app"` if prompted on first launch).
           files: dist/*
