@@ -1,6 +1,6 @@
 [Desktop Entry]
 Type=Application
-Name=Moodle Desktop
+Name=Moodle
 GenericName=Moodle Client
 Comment=Unofficial pure-Rust desktop client for Moodle
 Exec=__EXEC_PATH__

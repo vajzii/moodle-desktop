@@ -13,12 +13,12 @@
 
 set -euo pipefail
 
-VERSION="${1:-1.0.0}"
+VERSION="${1:-1.1.0}"
 BINARY_PATH="${2:-target/release/moodle-desktop}"
 OUT_DIR="${3:-dist}"
 ARCH_LABEL="${4:-universal}"
 
-APP_NAME="Moodle Desktop"
+APP_NAME="Moodle"
 BUNDLE_ID="org.moodledesktop.app"
 STAGE_DIR="$(mktemp -d)"
 APP_DIR="${STAGE_DIR}/${APP_NAME}.app"

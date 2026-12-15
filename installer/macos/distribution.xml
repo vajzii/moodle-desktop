@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <installer-gui-script minSpecVersion="2">
-    <title>Moodle Desktop (Unofficial)</title>
+    <title>Moodle (Unofficial)</title>
     <organization>org.moodledesktop</organization>
     <!-- Allow All Users (/Applications), Current User (~/Applications), or Custom Location -->
     <domains enable_anywhere="true" enable_currentUserHome="true" enable_localSystem="true"/>

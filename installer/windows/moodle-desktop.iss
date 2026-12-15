@@ -7,14 +7,14 @@
 ;   - Optional Desktop shortcut & "Start with Windows (minimized to tray)"
 
 #ifndef AppVersion
-  #define AppVersion "1.0.0"
+  #define AppVersion "1.1.0"
 #endif
 
 #ifndef BinaryPath
   #define BinaryPath "..\..\target\x86_64-pc-windows-msvc\release\moodle-desktop.exe"
 #endif
 
-#define AppName "Moodle Desktop"
+#define AppName "Moodle"
 #define AppExeName "moodle-desktop.exe"
 #define AppPublisher "Moodle Desktop Contributors (Unofficial)"
 #define AppURL "https://github.com/vajzii/moodle-desktop"

@@ -49,14 +49,14 @@ fn main() {
                 format!("{pkg_ver} (Official)")
             };
             let description = if channel == "nightly" {
-                format!("Moodle Desktop (Unofficial Nightly Build {sha})")
+                format!("Moodle (nightly · {sha}) — Unofficial pure-Rust client")
             } else {
-                "Moodle Desktop — Unofficial pure-Rust desktop client for Moodle".to_string()
+                "Moodle — Unofficial pure-Rust desktop client".to_string()
             };
 
             let mut res = winresource::WindowsResource::new();
             res.set_icon("assets/moodle-icon.ico")
-                .set("ProductName", "Moodle Desktop")
+                .set("ProductName", "Moodle")
                 .set("ProductVersion", &product_version)
                 .set("FileDescription", &description)
                 .set("LegalCopyright", "MIT License — Unofficial Community Project");
