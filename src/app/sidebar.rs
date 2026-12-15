@@ -2,7 +2,7 @@
 
 use egui::{Align2, Color32, CornerRadius, FontId, Pos2, Rect, RichText, Sense, Ui, Vec2};
 
-use crate::core::{SavedAccount, BUILD_VERSION_LABEL};
+use crate::core::{AppIdentity, SavedAccount};
 use crate::ui::icons::{paint_icon_in_rect, Icon};
 use crate::ui::theme::{
     initials_from_name, moodle_logo_badge, truncate_ellipsis, MoodlePalette, MOODLE_GREEN,
@@ -272,7 +272,7 @@ impl SidebarView {
                 ui.painter().text(
                     ver_rect.center(),
                     Align2::CENTER_CENTER,
-                    BUILD_VERSION_LABEL,
+                    AppIdentity::current().version_badge(),
                     FontId::proportional(10.0),
                     pal.text_muted,
                 );

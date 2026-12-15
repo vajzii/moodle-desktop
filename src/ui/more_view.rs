@@ -2,8 +2,7 @@ use egui::{Align, Color32, ComboBox, CornerRadius, Frame, Layout, Margin, RichTe
 
 use crate::api::SiteInfo;
 use crate::core::{
-    AppSettings, ReleaseChannel, SavedAccount, UpdateRelease, UpdateStatus, BUILD_CHANNEL,
-    BUILD_SHA, BUILD_VERSION_LABEL,
+    AppIdentity, AppSettings, ReleaseChannel, SavedAccount, UpdateRelease, UpdateStatus,
 };
 
 use super::icons::Icon;
@@ -594,7 +593,8 @@ fn render_updates_card(
     settings_changed: &mut bool,
 ) -> Option<MoreAction> {
     let mut action = None;
-    let is_nightly_build = BUILD_CHANNEL == "nightly";
+    let identity = AppIdentity::current();
+    let is_nightly_build = identity.is_nightly();
 
     compact_card_frame(pal).show(ui, |ui| {
         ui.set_min_width(ui.available_width());
@@ -639,7 +639,9 @@ fn render_updates_card(
         ui.add_space(4.0);
         ui.label(
             RichText::new(format!(
-                "Installed: {BUILD_VERSION_LABEL} · commit {BUILD_SHA}"
+                "Installed: {} · commit {}",
+                identity.version_badge(),
+                identity.commit_sha()
             ))
             .size(11.5)
             .color(pal.text_muted),

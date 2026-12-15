@@ -10,7 +10,7 @@ pub struct AutostartManager;
 impl AutostartManager {
     /// Applies the requested autostart preference for the current user across Windows, macOS, and Linux.
     pub fn set_enabled(enabled: bool) -> Result<()> {
-        let exe = std::env::current_exe().context("Could not determine Moodle Desktop binary path")?;
+        let exe = std::env::current_exe().context("Could not determine Moodle binary path")?;
         Self::set_enabled_for_exe(enabled, &exe)
     }
 
@@ -145,7 +145,7 @@ pub fn render_linux_autostart_desktop(exe: &Path) -> String {
     format!(
         "[Desktop Entry]\n\
          Type=Application\n\
-         Name=Moodle Desktop\n\
+         Name=Moodle\n\
          Comment=Unofficial pure-Rust desktop client for Moodle\n\
          Exec=\"{}\" --minimized\n\
          Icon=moodle-desktop\n\
@@ -162,7 +162,7 @@ mod tests {
 
     #[test]
     fn test_autostart_descriptors() {
-        let plist = render_macos_launch_agent_plist(Path::new("/Applications/Moodle Desktop.app/Contents/MacOS/moodle-desktop"));
+        let plist = render_macos_launch_agent_plist(Path::new("/Applications/Moodle.app/Contents/MacOS/moodle-desktop"));
         assert!(plist.contains("org.moodledesktop.app"));
         assert!(plist.contains("--minimized"));
 

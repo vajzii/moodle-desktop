@@ -7,6 +7,8 @@ use image::imageops::FilterType;
 use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
+use crate::core::AppIdentity;
+
 pub const MOODLE_ICON_BYTES: &[u8] = include_bytes!("../../assets/moodle-icon.jpg");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,11 +29,13 @@ pub struct SystemTrayController {
 
 impl SystemTrayController {
     pub fn new() -> Result<Self> {
+        let identity = AppIdentity::current();
+        let title = identity.window_title();
         let menu = Menu::new();
-        let status_item = MenuItem::new("Moodle Desktop", false, None);
-        let open_item = MenuItem::new("Open Moodle Desktop", true, None);
+        let status_item = MenuItem::new(&title, false, None);
+        let open_item = MenuItem::new(format!("Open {}", identity.name()), true, None);
         let check_item = MenuItem::new("Check Notifications Now", true, None);
-        let quit_item = MenuItem::new("Quit Moodle Desktop", true, None);
+        let quit_item = MenuItem::new(format!("Quit {}", identity.name()), true, None);
 
         let open_id = open_item.id().clone();
         let check_id = check_item.id().clone();
@@ -48,7 +52,7 @@ impl SystemTrayController {
         let icon = Icon::from_rgba(rgba, 32, 32)?;
         let tray = TrayIconBuilder::new()
             .with_menu(Box::new(menu))
-            .with_tooltip("Moodle Desktop")
+            .with_tooltip(&title)
             .with_icon(icon)
             .build()?;
 
@@ -62,10 +66,11 @@ impl SystemTrayController {
     }
 
     pub fn update_status(&self, site_name: Option<&str>, unread_total: i64) {
+        let title = AppIdentity::current().window_title();
         let text = match site_name {
             Some(site) if unread_total > 0 => format!("{site} · {unread_total} unread"),
             Some(site) => format!("{site} · Up to date"),
-            None => "Moodle Desktop · Not signed in".to_string(),
+            None => format!("{title} · Not signed in"),
         };
         self.status_item.set_text(text.clone());
         let _ = self.tray.set_tooltip(Some(text));

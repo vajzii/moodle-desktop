@@ -1,7 +1,7 @@
 use egui::{Align, Color32, CornerRadius, Frame, Layout, Margin, RichText, Stroke, TextEdit, Ui, Vec2};
 
 use crate::api::{MoodleClient, SitePublicConfig};
-use crate::core::{RecentSite, SavedAccount};
+use crate::core::{AppIdentity, RecentSite, SavedAccount};
 
 use super::icons::{paint_icon, Icon};
 use super::theme::{
@@ -57,10 +57,11 @@ pub fn render_site_selector(
         ui.vertical_centered(|ui| {
             ui.add_space(30.0);
 
+            let identity = AppIdentity::current();
             moodle_logo_badge(ui, logo, 58.0);
             ui.add_space(10.0);
             ui.label(
-                RichText::new("Moodle Desktop")
+                RichText::new(identity.window_title())
                     .size(22.0)
                     .strong()
                     .color(pal.text_primary),

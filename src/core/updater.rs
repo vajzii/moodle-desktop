@@ -8,18 +8,10 @@ use anyhow::{anyhow, Context, Result};
 use serde::Deserialize;
 
 use crate::core::config::ReleaseChannel;
-
-pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const BUILD_CHANNEL: &str = env!("MOODLE_BUILD_CHANNEL");
-pub const BUILD_SHA: &str = env!("MOODLE_BUILD_SHA");
-pub const BUILD_VERSION_LABEL: &str = env!("MOODLE_BUILD_VERSION_LABEL");
+use crate::core::identity::AppIdentity;
 
 const GITHUB_RELEASES_URL: &str =
     "https://api.github.com/repos/vajzii/moodle-desktop/releases?per_page=20";
-
-pub fn is_running_nightly() -> bool {
-    BUILD_CHANNEL == "nightly"
-}
 
 #[derive(Debug, Clone)]
 pub struct ReleaseAsset {
@@ -102,9 +94,10 @@ pub struct UpdateService;
 
 impl UpdateService {
     fn build_http() -> Result<reqwest::Client> {
+        let id = AppIdentity::current();
         reqwest::Client::builder()
             .timeout(Duration::from_secs(30))
-            .user_agent(format!("MoodleDesktop/{CURRENT_VERSION}"))
+            .user_agent(format!("MoodleDesktop/{}", id.version()))
             .build()
             .context("Failed to initialize HTTP client for updater")
     }
@@ -196,12 +189,13 @@ impl UpdateService {
             });
         }
 
+        let id = AppIdentity::current();
         let recommended_update = evaluate_recommended_update(
             &available_releases,
             channel,
-            CURRENT_VERSION,
-            is_running_nightly(),
-            BUILD_SHA,
+            id.version(),
+            id.is_nightly(),
+            id.commit_sha(),
         );
 
         Ok(UpdateCheckResult {
@@ -221,9 +215,10 @@ impl UpdateService {
             .as_ref()
             .ok_or_else(|| anyhow!("No matching installer asset found for this platform"))?;
 
+        let id = AppIdentity::current();
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(300))
-            .user_agent(format!("MoodleDesktop/{CURRENT_VERSION}"))
+            .user_agent(format!("MoodleDesktop/{}", id.version()))
             .build()
             .context("Failed to initialize HTTP client for download")?;
 

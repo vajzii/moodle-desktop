@@ -15,6 +15,7 @@ use crate::api::{CalendarEvent, Conversation, Course, CourseSection, PopupNotifi
 use crate::app::events::AppEvent;
 use crate::core::config::AppSettings;
 use crate::core::html::{decode_moodle_text, html_to_plain_text};
+use crate::core::identity::APP_NAME;
 use crate::core::storage::StorageRepository;
 use crate::core::tray::write_icon_png;
 
@@ -156,7 +157,7 @@ impl NotificationService {
                     .and_then(|p| p.to_str())
                     .unwrap_or("moodle-desktop");
                 match Notification::new()
-                    .appname("Moodle Desktop")
+                    .appname(APP_NAME)
                     .summary(&clean_title)
                     .body(&clean_body)
                     .icon(icon_str)
@@ -181,7 +182,7 @@ impl NotificationService {
             {
                 let _ = (target, tx, ctx);
                 match Notification::new()
-                    .appname("Moodle Desktop")
+                    .appname(APP_NAME)
                     .summary(&clean_title)
                     .body(&clean_body)
                     .sound_name("Ping")
@@ -211,7 +212,7 @@ impl NotificationService {
             }
         }
 
-        let title = format!("Moodle Desktop · {site_name}");
+                let title = format!("{APP_NAME} · {site_name}");
         let body = "Notifications are active. Click a notification to jump straight into its course."
             .to_string();
         let tx = self.tx.clone();
@@ -243,7 +244,7 @@ impl NotificationService {
                     .and_then(|p| p.to_str())
                     .unwrap_or("moodle-desktop");
                 match Notification::new()
-                    .appname("Moodle Desktop")
+                    .appname(APP_NAME)
                     .summary(&title)
                     .body(&body)
                     .icon(icon_str)
@@ -269,7 +270,7 @@ impl NotificationService {
             {
                 let _ = (target, tx, ctx);
                 let res = Notification::new()
-                    .appname("Moodle Desktop")
+                    .appname(APP_NAME)
                     .summary(&title)
                     .body(&body)
                     .sound_name("Ping")
@@ -650,7 +651,7 @@ fn register_windows_aumid(icon_path: Option<&Path>) -> bool {
             "/t",
             "REG_SZ",
             "/d",
-            "Moodle Desktop",
+            APP_NAME,
             "/f",
         ])
         .creation_flags(CREATE_NO_WINDOW)
@@ -791,7 +792,7 @@ mod tests {
     #[test]
     fn test_windows_winrt_toast_dispatch() {
         let res = show_windows_toast(
-            "Moodle Desktop Test",
+            "Moodle Test",
             "Compact WinRT toast verified.",
             true,
         );

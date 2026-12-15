@@ -14,26 +14,24 @@ use tracing_subscriber::EnvFilter;
 
 use crate::app::MoodleDesktopApp;
 use crate::core::tray::generate_moodle_icon_rgba;
+use crate::core::AppIdentity;
 
 fn main() -> eframe::Result<()> {
+    let identity = AppIdentity::current();
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--version" || a == "-V") {
-        println!(
-            "Moodle Desktop {} [commit: {}] (unofficial)",
-            env!("MOODLE_BUILD_VERSION_LABEL"),
-            env!("MOODLE_BUILD_SHA")
-        );
+        println!("{}", identity.cli_version_line());
         return Ok(());
     }
     if args.iter().any(|a| a == "--help" || a == "-h") {
         println!(
-            "Moodle Desktop {} (Unofficial pure-Rust desktop client for Moodle)\n\n\
+            "{} (Unofficial pure-Rust desktop client for Moodle)\n\n\
              Usage: moodle-desktop [OPTIONS]\n\n\
              Options:\n  \
                -m, --minimized   Start hidden in the system tray\n  \
                -V, --version     Print version and exit\n  \
                -h, --help        Print this help message and exit",
-            env!("MOODLE_BUILD_VERSION_LABEL")
+            identity.window_title()
         );
         return Ok(());
     }
@@ -60,9 +58,10 @@ fn main() -> eframe::Result<()> {
         height: icon_size,
     };
 
+    let window_title = identity.window_title();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("Moodle Desktop")
+            .with_title(window_title.clone())
             .with_inner_size([1240.0, 780.0])
             .with_min_inner_size([860.0, 580.0])
             .with_visible(!start_minimized)
@@ -71,7 +70,7 @@ fn main() -> eframe::Result<()> {
     };
 
     eframe::run_native(
-        "Moodle Desktop",
+        &window_title,
         options,
         Box::new(move |cc| Ok(Box::new(MoodleDesktopApp::new(cc, rt)))),
     )

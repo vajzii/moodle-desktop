@@ -88,11 +88,7 @@ impl Default for AppSettings {
             download_dir,
             auto_check_updates: true,
             start_on_login: false,
-            update_channel: if env!("MOODLE_BUILD_CHANNEL") == "nightly" {
-                ReleaseChannel::Nightly
-            } else {
-                ReleaseChannel::Official
-            },
+            update_channel: crate::core::identity::AppIdentity::current().channel(),
         }
     }
 }

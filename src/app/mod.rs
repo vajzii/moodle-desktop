@@ -18,9 +18,9 @@ use crate::api::{CourseSection, MoodleClient};
 use crate::core::autostart::AutostartManager;
 use crate::core::notifications::{MoodleActivityLink, NotificationTarget};
 use crate::core::{
-    load_moodle_logo_color_image, AppSettings, NotificationService, RecentSite, SavedAccount,
-    StorageRepository, SystemTrayController, TrayAction, UpdateRelease, UpdateService,
-    UpdateStatus,
+    load_moodle_logo_color_image, AppIdentity, AppSettings, NotificationService, RecentSite,
+    SavedAccount, StorageRepository, SystemTrayController, TrayAction, UpdateRelease,
+    UpdateService, UpdateStatus,
 };
 use crate::ui::calendar::{render_calendar_view, CalendarAction, CalendarViewState};
 use crate::ui::courses::{
@@ -1830,7 +1830,8 @@ impl eframe::App for MoodleDesktopApp {
                         ui.horizontal(|ui| {
                             ui.label(
                                 RichText::new(format!(
-                                    "Moodle Desktop {} is available!",
+                                    "{} {} is available!",
+                                    AppIdentity::current().name(),
                                     release.display_name
                                 ))
                                 .size(12.5)
