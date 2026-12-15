@@ -14,9 +14,10 @@ use tracing_subscriber::EnvFilter;
 
 use crate::app::MoodleDesktopApp;
 use crate::core::tray::generate_moodle_icon_rgba;
-use crate::core::AppIdentity;
+use crate::core::{AppIdentity, UpdateService};
 
 fn main() -> eframe::Result<()> {
+    UpdateService::cleanup_previous_backup();
     let identity = AppIdentity::current();
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--version" || a == "-V") {

@@ -29,10 +29,10 @@ A fast, lightweight (~7 MB release binary), 100% pure-Rust desktop client for Mo
   - Built-in **Launch on Login** toggle in Settings (Windows Registry, macOS `LaunchAgents`, Linux XDG autostart).
   - Background polling for Moodle popup notifications, unread messages, and 24h/1h assignment deadline reminders with deduplication.
   - Clicking an OS toast brings the app forward and opens the relevant course, assignment tab, or chat thread (Windows WinRT + Linux D-Bus actions).
-- **In-App Auto-Updater & Dual Release Tracks**:
-  - Choose between **Official (Stable)** releases (tagged manually on demand) and **Nightly (Every Commit)** builds (automatically rebuilt after every commit to `main`).
-  - View the current version, release track, and commit SHA in the sidebar, `--version`, Windows executable VersionInfo, and **More & Settings → Software Updates**.
-  - Check for releases, browse & install any specific Official or Nightly release from the built-in version selector, and automatically verify downloads against `SHA256SUMS.txt` via pure-Rust SHA-256.
+- **Seamless In-App Auto-Updater & Dual Release Tracks**:
+  - Switch cleanly between **Official (Stable)** releases (tagged manually on demand) and **Nightly (Every Commit)** builds (automatically rebuilt after every commit to `main`) — with strict no-downgrade enforcement.
+  - View the current version, release track, and commit SHA in the window title (`Moodle (nightly · <sha>)` for Nightly), sidebar, `--version`, Windows executable VersionInfo, and **More & Settings → Software Updates**.
+  - Downloads and verifies updates against `SHA256SUMS.txt` via pure-Rust SHA-256, replaces the binary in-place without spawning an external installer wizard, and relaunches automatically.
 - **Light & Dark Theme + Offline Cache**: Instant Light/Dark switching and local `redb` caching so courses and schedules load immediately even offline.
 
 ---

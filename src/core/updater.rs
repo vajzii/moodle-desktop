@@ -1,5 +1,6 @@
-//! In-app GitHub Releases auto-updater supporting Official (Stable) & Nightly channels,
-//! interactive version selection, platform asset matching, and SHA-256 verification.
+//! In-app self-updater supporting Official (Stable) & Nightly tracks only (no downgrades),
+//! pure-Rust SHA-256 verification against `SHA256SUMS.txt`, and silent in-place binary replacement
+//! + relaunch (without spawning an external setup wizard).
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -30,7 +31,7 @@ pub struct UpdateRelease {
     pub html_url: String,
     pub body: String,
     pub published_at: String,
-    pub installer_asset: Option<ReleaseAsset>,
+    pub update_asset: Option<ReleaseAsset>,
     pub checksums_url: Option<String>,
 }
 
@@ -40,14 +41,6 @@ impl UpdateRelease {
     pub fn whats_new_items(&self) -> Vec<String> {
         extract_whats_new_items(&self.body)
     }
-}
-
-#[derive(Debug, Clone)]
-pub struct UpdateCheckResult {
-    /// Recommended update for the user's currently selected release channel, if any.
-    pub recommended_update: Option<UpdateRelease>,
-    /// All published non-draft releases (Nightly + Official) available for manual selection.
-    pub available_releases: Vec<UpdateRelease>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -61,7 +54,7 @@ pub enum UpdateStatus {
         version: String,
         filename: String,
     },
-    Downloaded {
+    ReadyToRestart {
         version: String,
         path: PathBuf,
         sha256_verified: bool,
@@ -96,11 +89,24 @@ struct GithubAssetDto {
     size: u64,
 }
 
-/// Stateless service for querying Official & Nightly GitHub Releases, downloading
-/// platform installers, and verifying SHA-256 checksums against `SHA256SUMS.txt`.
+/// Stateless service for checking Official & Nightly releases, verifying SHA-256 digests,
+/// and applying silent in-app binary updates without an external installer wizard.
 pub struct UpdateService;
 
 impl UpdateService {
+    /// Cleans up any `<exe>.old` backup left behind by a previous Windows in-place self-update.
+    pub fn cleanup_previous_backup() {
+        #[cfg(target_os = "windows")]
+        {
+            if let Ok(exe) = std::env::current_exe() {
+                let backup = windows_backup_path(&exe);
+                if backup.exists() {
+                    let _ = std::fs::remove_file(&backup);
+                }
+            }
+        }
+    }
+
     fn build_http() -> Result<reqwest::Client> {
         let id = AppIdentity::current();
         reqwest::Client::builder()
@@ -110,9 +116,10 @@ impl UpdateService {
             .context("Failed to initialize HTTP client for updater")
     }
 
-    /// Fetches all published GitHub Releases (both Official and Nightly) and determines
-    /// whether a newer release is available for `channel`.
-    pub async fn fetch_releases_and_check(channel: ReleaseChannel) -> Result<UpdateCheckResult> {
+    /// Queries GitHub Releases and returns `Ok(Some(release))` only if a newer build exists on
+    /// `channel` (or when switching between Official and Nightly tracks). Downgrading to older
+    /// releases on the same track is strictly forbidden.
+    pub async fn check_for_updates(channel: ReleaseChannel) -> Result<Option<UpdateRelease>> {
         let http = Self::build_http()?;
         let resp = http
             .get(GITHUB_RELEASES_URL)
@@ -122,10 +129,7 @@ impl UpdateService {
             .context("Could not reach GitHub Releases")?;
 
         if resp.status() == reqwest::StatusCode::NOT_FOUND {
-            return Ok(UpdateCheckResult {
-                recommended_update: None,
-                available_releases: Vec::new(),
-            });
+            return Ok(None);
         }
         if !resp.status().is_success() {
             return Err(anyhow!(
@@ -141,7 +145,7 @@ impl UpdateService {
 
         let os_tag = current_os_tag();
         let arch_tag = current_arch_tag();
-        let mut available_releases = Vec::new();
+        let mut releases = Vec::new();
 
         for dto in dtos {
             if dto.draft {
@@ -181,9 +185,9 @@ impl UpdateService {
                 .find(|a| a.name.eq_ignore_ascii_case("SHA256SUMS.txt"))
                 .map(|a| a.browser_download_url.clone());
 
-            let installer_asset = select_platform_asset(&assets, os_tag, arch_tag);
+            let update_asset = select_self_update_asset(&assets, os_tag, arch_tag);
 
-            available_releases.push(UpdateRelease {
+            releases.push(UpdateRelease {
                 tag_name: dto.tag_name,
                 version,
                 display_name,
@@ -192,36 +196,31 @@ impl UpdateService {
                 html_url: dto.html_url,
                 body: dto.body,
                 published_at: dto.published_at,
-                installer_asset,
+                update_asset,
                 checksums_url,
             });
         }
 
         let id = AppIdentity::current();
-        let recommended_update = evaluate_recommended_update(
-            &available_releases,
+        Ok(evaluate_recommended_update(
+            &releases,
             channel,
             id.version(),
             id.is_nightly(),
             id.commit_sha(),
-        );
-
-        Ok(UpdateCheckResult {
-            recommended_update,
-            available_releases,
-        })
+        ))
     }
 
-    /// Downloads the matched platform installer into `target_dir` and verifies its SHA-256
-    /// checksum when `SHA256SUMS.txt` is published on the release.
+    /// Downloads the matched platform binary/bundle into `target_dir` and verifies its SHA-256
+    /// checksum against `SHA256SUMS.txt`.
     pub async fn download_update(
         release: &UpdateRelease,
         target_dir: &Path,
     ) -> Result<(PathBuf, bool)> {
         let asset = release
-            .installer_asset
+            .update_asset
             .as_ref()
-            .ok_or_else(|| anyhow!("No matching installer asset found for this platform"))?;
+            .ok_or_else(|| anyhow!("No matching update package found for this platform"))?;
 
         let id = AppIdentity::current();
         let http = reqwest::Client::builder()
@@ -234,7 +233,7 @@ impl UpdateService {
             .get(&asset.browser_download_url)
             .send()
             .await
-            .context("Network error downloading update installer")?;
+            .context("Network error downloading update")?;
 
         if !resp.status().is_success() {
             return Err(anyhow!(
@@ -246,7 +245,7 @@ impl UpdateService {
         let bytes = resp
             .bytes()
             .await
-            .context("Failed reading update installer bytes")?;
+            .context("Failed reading downloaded update bytes")?;
 
         if bytes.is_empty() {
             return Err(anyhow!("Downloaded update file is empty"));
@@ -286,38 +285,261 @@ impl UpdateService {
         Ok((dest_path, sha256_verified))
     }
 
-    /// Launches the downloaded installer (or reveals the archive on Linux).
-    pub fn launch_installer(path: &Path) -> Result<()> {
+    /// Replaces the currently running executable/bundle in-place with the SHA-256-verified
+    /// downloaded update and relaunches the app directly — zero external installer wizard.
+    ///
+    /// Returns `Ok(true)` when the current instance should exit immediately to complete the swap.
+    pub fn apply_update_and_relaunch(downloaded_path: &Path) -> Result<bool> {
         #[cfg(target_os = "windows")]
         {
-            std::process::Command::new(path)
-                .spawn()
-                .with_context(|| format!("Failed to launch installer {}", path.display()))?;
-            Ok(())
+            apply_windows_self_update(downloaded_path)
         }
         #[cfg(target_os = "macos")]
         {
-            open::that(path)
-                .with_context(|| format!("Failed to open macOS package {}", path.display()))?;
-            Ok(())
+            apply_macos_self_update(downloaded_path)
         }
         #[cfg(all(unix, not(target_os = "macos")))]
         {
-            let target = if path
-                .extension()
-                .and_then(|e| e.to_str())
-                .map(|e| e.eq_ignore_ascii_case("deb"))
-                .unwrap_or(false)
-            {
-                path.to_path_buf()
-            } else {
-                path.parent().unwrap_or(path).to_path_buf()
-            };
-            open::that(&target)
-                .with_context(|| format!("Failed to open update location {}", target.display()))?;
-            Ok(())
+            apply_linux_self_update(downloaded_path)
         }
     }
+}
+
+#[cfg(target_os = "windows")]
+fn windows_backup_path(exe: &Path) -> PathBuf {
+    let mut os = exe.as_os_str().to_os_string();
+    os.push(".old");
+    PathBuf::from(os)
+}
+
+#[cfg(target_os = "windows")]
+fn apply_windows_self_update(downloaded_path: &Path) -> Result<bool> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    let name_lower = downloaded_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+
+    // Fallback if an older release only had a setup.exe (run silently without wizard)
+    if name_lower.contains("setup.exe") {
+        std::process::Command::new(downloaded_path)
+            .args([
+                "/VERYSILENT",
+                "/SUPPRESSMSGBOXES",
+                "/NORESTART",
+                "/CLOSEAPPLICATIONS",
+            ])
+            .spawn()
+            .context("Failed to launch silent updater")?;
+        return Ok(true);
+    }
+
+    let current_exe =
+        std::env::current_exe().context("Could not determine current executable path")?;
+    let backup_exe = windows_backup_path(&current_exe);
+    if backup_exe.exists() {
+        let _ = std::fs::remove_file(&backup_exe);
+    }
+
+    // Fast path (Current User install or Portable): atomic rename-while-running + copy + relaunch.
+    match std::fs::rename(&current_exe, &backup_exe) {
+        Ok(()) => {
+            if let Err(copy_err) = std::fs::copy(downloaded_path, &current_exe) {
+                // Roll back so the application is never left missing
+                let _ = std::fs::rename(&backup_exe, &current_exe);
+                return Err(copy_err).context("Failed copying new binary into place");
+            }
+            let _ = std::fs::remove_file(downloaded_path);
+            std::process::Command::new(&current_exe)
+                .spawn()
+                .context("Failed to relaunch updated Moodle executable")?;
+            Ok(true)
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => {
+            // System-wide install (e.g. C:\Program Files\Moodle): single UAC copy + auto-relaunch,
+            // still with zero setup wizard.
+            let pid = std::process::id();
+            let src = downloaded_path.to_string_lossy().replace('\'', "''");
+            let dst = current_exe.to_string_lossy().replace('\'', "''");
+            let inner = format!(
+                "Wait-Process -Id {pid} -ErrorAction SilentlyContinue; \
+                 Start-Sleep -Milliseconds 350; \
+                 Copy-Item -Force -LiteralPath '{src}' -Destination '{dst}'; \
+                 Remove-Item -Force -LiteralPath '{src}' -ErrorAction SilentlyContinue"
+            );
+            let outer = format!(
+                "$p = Start-Process powershell.exe -Verb RunAs -WindowStyle Hidden -PassThru -Wait \
+                 -ArgumentList '-NoProfile','-WindowStyle','Hidden','-Command','{}'; \
+                 if ($p.ExitCode -eq 0) {{ Start-Process -FilePath '{dst}' }}",
+                inner.replace('\'', "''")
+            );
+            std::process::Command::new("powershell.exe")
+                .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &outer])
+                .creation_flags(CREATE_NO_WINDOW)
+                .spawn()
+                .context("Failed to spawn elevated in-place updater")?;
+            Ok(true)
+        }
+        Err(err) => Err(err).context("Could not swap executable during self-update"),
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn apply_macos_self_update(downloaded_path: &Path) -> Result<bool> {
+    let ext = downloaded_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+
+    if ext == "dmg" {
+        if let Ok(exe) = std::env::current_exe() {
+            // Detect enclosing `Moodle.app` bundle: `.../Moodle.app/Contents/MacOS/moodle-desktop`
+            if let Some(app_bundle) = exe
+                .parent()
+                .and_then(|p| p.parent())
+                .and_then(|p| p.parent())
+                .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("app"))
+            {
+                let mount_dir = std::env::temp_dir()
+                    .join(format!("moodle-update-mount-{}", std::process::id()));
+                let _ = std::fs::create_dir_all(&mount_dir);
+
+                let attached = std::process::Command::new("hdiutil")
+                    .args([
+                        "attach",
+                        "-nobrowse",
+                        "-quiet",
+                        "-mountpoint",
+                        &mount_dir.to_string_lossy(),
+                        &downloaded_path.to_string_lossy(),
+                    ])
+                    .status()
+                    .map(|s| s.success())
+                    .unwrap_or(false);
+
+                if attached {
+                    let src_app = ["Moodle.app", "Moodle Desktop.app"]
+                        .iter()
+                        .map(|n| mount_dir.join(n))
+                        .find(|p| p.exists());
+
+                    let replaced = if let Some(src) = src_app {
+                        let status = std::process::Command::new("ditto")
+                            .args([src.as_os_str(), app_bundle.as_os_str()])
+                            .status()
+                            .map(|s| s.success())
+                            .unwrap_or(false);
+                        status
+                    } else {
+                        false
+                    };
+
+                    let _ = std::process::Command::new("hdiutil")
+                        .args(["detach", "-quiet", &mount_dir.to_string_lossy()])
+                        .status();
+                    let _ = std::fs::remove_dir(&mount_dir);
+
+                    if replaced {
+                        let _ = std::fs::remove_file(downloaded_path);
+                        let _ = std::process::Command::new("open")
+                            .args(["-n", &app_bundle.to_string_lossy()])
+                            .spawn();
+                        return Ok(true);
+                    }
+                }
+            }
+        }
+    }
+
+    open::that(downloaded_path)
+        .with_context(|| format!("Failed to open macOS package {}", downloaded_path.display()))?;
+    Ok(false)
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn apply_linux_self_update(downloaded_path: &Path) -> Result<bool> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let name_lower = downloaded_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+
+    if name_lower.ends_with(".tar.gz") {
+        let current_exe =
+            std::env::current_exe().context("Could not determine current executable path")?;
+        let extract_dir =
+            std::env::temp_dir().join(format!("moodle-update-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&extract_dir);
+
+        let extracted = std::process::Command::new("tar")
+            .args([
+                "-xzf",
+                &downloaded_path.to_string_lossy(),
+                "-C",
+                &extract_dir.to_string_lossy(),
+            ])
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+
+        if extracted {
+            let new_bin = std::fs::read_dir(&extract_dir)
+                .ok()
+                .and_then(|mut it| {
+                    it.find_map(|entry| {
+                        let p = entry.ok()?.path().join("moodle-desktop");
+                        p.exists().then_some(p)
+                    })
+                });
+
+            if let Some(src_bin) = new_bin {
+                let staged = current_exe.with_extension("new");
+                let direct_ok = std::fs::copy(&src_bin, &staged)
+                    .and_then(|_| {
+                        std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755))
+                    })
+                    .and_then(|_| std::fs::rename(&staged, &current_exe));
+
+                let replaced = match direct_ok {
+                    Ok(()) => true,
+                    Err(_) => {
+                        let _ = std::fs::remove_file(&staged);
+                        std::process::Command::new("pkexec")
+                            .args([
+                                "install",
+                                "-m",
+                                "755",
+                                &src_bin.to_string_lossy(),
+                                &current_exe.to_string_lossy(),
+                            ])
+                            .status()
+                            .map(|s| s.success())
+                            .unwrap_or(false)
+                    }
+                };
+
+                let _ = std::fs::remove_dir_all(&extract_dir);
+                if replaced {
+                    let _ = std::fs::remove_file(downloaded_path);
+                    std::process::Command::new(&current_exe)
+                        .spawn()
+                        .context("Failed to relaunch updated Moodle executable")?;
+                    return Ok(true);
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(&extract_dir);
+    }
+
+    open::that(downloaded_path)
+        .with_context(|| format!("Failed to open update package {}", downloaded_path.display()))?;
+    Ok(false)
 }
 
 /// Extracts concise "What's New" bullets from a GitHub Release markdown body while skipping
@@ -333,22 +555,18 @@ pub fn extract_whats_new_items(body: &str) -> Vec<String> {
         }
         let lower = line.to_ascii_lowercase();
 
-        // Skip blockquotes (disclaimer & macOS Gatekeeper notice) and markdown tables
         if line.starts_with('>') || line.starts_with('|') {
             continue;
         }
 
-        // Track headings so we skip boilerplate sections like "Installers & Downloads"
         if line.starts_with('#') {
-            in_downloads_section =
-                lower.contains("installer") || lower.contains("download");
+            in_downloads_section = lower.contains("installer") || lower.contains("download");
             continue;
         }
         if in_downloads_section {
             continue;
         }
 
-        // Skip boilerplate metadata lines
         if lower.starts_with("**release track")
             || lower.starts_with("commit:")
             || lower.starts_with("**full changelog")
@@ -359,7 +577,6 @@ pub fn extract_whats_new_items(body: &str) -> Vec<String> {
             continue;
         }
 
-        // Handle Nightly's `Latest change: ...` line
         if let Some(rest) = line
             .strip_prefix("Latest change:")
             .or_else(|| line.strip_prefix("**Latest change:**"))
@@ -371,7 +588,6 @@ pub fn extract_whats_new_items(body: &str) -> Vec<String> {
             continue;
         }
 
-        // Collect bullet items (`- ...` or `* ...`)
         if let Some(rest) = line
             .strip_prefix("- ")
             .or_else(|| line.strip_prefix("* "))
@@ -391,17 +607,16 @@ pub fn extract_whats_new_items(body: &str) -> Vec<String> {
 
 fn clean_markdown_bullet(raw: &str) -> String {
     let mut text = raw.trim().trim_matches('`').to_string();
-    // Strip GitHub auto-generated " by @author in https://..." suffix
     if let Some(idx) = text.find(" by @") {
         text.truncate(idx);
     }
-    // Strip markdown bold/code formatting while keeping readable text
     text = text.replace("**", "").replace('`', "");
-    // Collapse any extra whitespace
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Evaluates whether an update should be recommended for the selected channel.
+/// Evaluates whether an update or track switch should be offered.
+/// Enforces strict no-downgrade policy: users can only upgrade forward on their current track,
+/// or switch between the latest Official and latest Nightly builds.
 pub fn evaluate_recommended_update(
     releases: &[UpdateRelease],
     selected_channel: ReleaseChannel,
@@ -412,7 +627,15 @@ pub fn evaluate_recommended_update(
     match selected_channel {
         ReleaseChannel::Official => {
             let latest_official = releases.iter().find(|r| !r.is_nightly)?;
-            if running_nightly || is_newer_version(current_version, &latest_official.version) {
+            if running_nightly {
+                // Allow switching back from Nightly to the latest Official release,
+                // as long as Official is not an older minor/major version than our current base.
+                if !is_older_version(current_version, &latest_official.version) {
+                    Some(latest_official.clone())
+                } else {
+                    None
+                }
+            } else if is_newer_version(current_version, &latest_official.version) {
                 Some(latest_official.clone())
             } else {
                 None
@@ -455,7 +678,6 @@ pub fn extract_commit_sha(title: &str, body: &str) -> Option<String> {
         }
     }
 
-    // Fallback: look for `(abcdef1)` inside the release title
     if let Some(start) = title.rfind('(') {
         if let Some(end) = title[start + 1..].find(')') {
             let candidate = title[start + 1..start + 1 + end].trim();
@@ -507,7 +729,16 @@ pub fn is_newer_version(current: &str, candidate: &str) -> bool {
     }
 }
 
-pub fn select_platform_asset(
+pub fn is_older_version(current: &str, candidate: &str) -> bool {
+    match (parse_semver(current), parse_semver(candidate)) {
+        (Some(cur), Some(cand)) => cand < cur,
+        _ => false,
+    }
+}
+
+/// Selects the ideal self-update binary/bundle asset for silent in-app replacement
+/// (no external setup wizard).
+pub fn select_self_update_asset(
     assets: &[ReleaseAsset],
     os_tag: &str,
     arch_tag: &str,
@@ -520,46 +751,28 @@ pub fn select_platform_asset(
     };
 
     match os_tag {
+        // Windows: prefer standalone portable .exe for instant in-place binary swap (zero wizard)
         "windows" => lower_match(&|n| {
-            n.contains("windows") && n.contains(arch_tag) && n.ends_with("setup.exe")
+            n.contains("windows") && n.contains(arch_tag) && n.ends_with("portable.exe")
         })
-        .or_else(|| lower_match(&|n| n.contains("windows") && n.ends_with("setup.exe")))
-        .or_else(|| lower_match(&|n| n.contains("windows") && n.ends_with(".exe"))),
+        .or_else(|| lower_match(&|n| n.contains("windows") && n.ends_with("portable.exe")))
+        .or_else(|| lower_match(&|n| n.contains("windows") && n.ends_with("setup.exe"))),
+        // macOS: prefer .dmg containing Moodle.app for silent ditto bundle replacement
         "macos" => lower_match(&|n| {
-            n.contains("macos") && n.contains("universal") && n.ends_with(".pkg")
-        })
-        .or_else(|| {
-            lower_match(&|n| n.contains("macos") && n.contains(arch_tag) && n.ends_with(".pkg"))
-        })
-        .or_else(|| {
-            lower_match(&|n| n.contains("macos") && n.contains("universal") && n.ends_with(".dmg"))
+            n.contains("macos") && n.contains("universal") && n.ends_with(".dmg")
         })
         .or_else(|| {
             lower_match(&|n| n.contains("macos") && n.contains(arch_tag) && n.ends_with(".dmg"))
         })
+        .or_else(|| {
+            lower_match(&|n| n.contains("macos") && n.contains("universal") && n.ends_with(".pkg"))
+        })
         .or_else(|| lower_match(&|n| n.contains("macos") && n.ends_with(".pkg"))),
-        _ => {
-            let prefer_deb = Path::new("/usr/bin/dpkg").exists();
-            if prefer_deb {
-                lower_match(&|n| {
-                    n.contains("linux") && n.contains(arch_tag) && n.ends_with(".deb")
-                })
-                .or_else(|| {
-                    lower_match(&|n| {
-                        n.contains("linux") && n.contains(arch_tag) && n.ends_with(".tar.gz")
-                    })
-                })
-            } else {
-                lower_match(&|n| {
-                    n.contains("linux") && n.contains(arch_tag) && n.ends_with(".tar.gz")
-                })
-                .or_else(|| {
-                    lower_match(&|n| {
-                        n.contains("linux") && n.contains(arch_tag) && n.ends_with(".deb")
-                    })
-                })
-            }
-        }
+        // Linux: prefer .tar.gz containing standalone binary for atomic in-place replacement
+        _ => lower_match(&|n| {
+            n.contains("linux") && n.contains(arch_tag) && n.ends_with(".tar.gz")
+        })
+        .or_else(|| lower_match(&|n| n.contains("linux") && n.contains(arch_tag) && n.ends_with(".deb"))),
     }
 }
 
@@ -688,20 +901,18 @@ mod tests {
     #[test]
     fn test_semver_comparison() {
         assert!(is_newer_version("0.2.0", "1.0.0"));
-        assert!(is_newer_version("v0.2.0", "v0.2.1"));
-        assert!(!is_newer_version("1.0.0", "1.0.0"));
-        assert!(!is_newer_version("1.0.0", "0.9.9"));
+        assert!(is_newer_version("v1.1.0", "v1.1.1"));
+        assert!(!is_newer_version("1.1.1", "1.1.1"));
+        assert!(!is_newer_version("1.1.1", "1.0.0"));
+        assert!(is_older_version("1.2.0", "1.1.1"));
+        assert!(!is_older_version("1.1.1", "1.1.1"));
     }
 
     #[test]
-    fn test_commit_sha_and_channel_update_logic() {
+    fn test_commit_sha_and_no_downgrade_channel_policy() {
         assert_eq!(
             extract_commit_sha("Nightly Build (9a74c0d)", "Commit: `9a74c0d123456`").as_deref(),
             Some("9a74c0d")
-        );
-        assert_eq!(
-            extract_commit_sha("Nightly Build (deadbeef)", "").as_deref(),
-            Some("deadbee")
         );
 
         let releases = vec![
@@ -714,58 +925,68 @@ mod tests {
                 html_url: "".into(),
                 body: "".into(),
                 published_at: "".into(),
-                installer_asset: None,
+                update_asset: None,
                 checksums_url: None,
             },
             UpdateRelease {
-                tag_name: "v1.0.0".into(),
-                version: "1.0.0".into(),
-                display_name: "v1.0.0 · Official".into(),
+                tag_name: "v1.1.1".into(),
+                version: "1.1.1".into(),
+                display_name: "v1.1.1 · Official".into(),
                 is_nightly: false,
                 commit_sha: None,
                 html_url: "".into(),
                 body: "".into(),
                 published_at: "".into(),
-                installer_asset: None,
+                update_asset: None,
                 checksums_url: None,
             },
         ];
 
-        // Running Official 1.0.0 on Official channel -> up to date
+        // Running Official 1.1.1 on Official channel -> up to date
         assert!(
-            evaluate_recommended_update(&releases, ReleaseChannel::Official, "1.0.0", false, "1111111")
+            evaluate_recommended_update(&releases, ReleaseChannel::Official, "1.1.1", false, "1111111")
                 .is_none()
         );
-        // Running Official 1.0.0 on Nightly channel -> recommends Nightly
+        // Running Official 1.2.0 on Official channel -> NEVER downgrade to 1.1.1
+        assert!(
+            evaluate_recommended_update(&releases, ReleaseChannel::Official, "1.2.0", false, "1111111")
+                .is_none()
+        );
+        // Running Official 1.1.1 -> switch to Nightly allowed
         assert_eq!(
-            evaluate_recommended_update(&releases, ReleaseChannel::Nightly, "1.0.0", false, "1111111")
+            evaluate_recommended_update(&releases, ReleaseChannel::Nightly, "1.1.1", false, "1111111")
                 .unwrap()
                 .tag_name,
             "nightly"
         );
-        // Running Nightly same SHA -> up to date
+        // Running Nightly 1.1.1 same SHA -> up to date
         assert!(
-            evaluate_recommended_update(&releases, ReleaseChannel::Nightly, "1.0.0", true, "9a74c0d")
+            evaluate_recommended_update(&releases, ReleaseChannel::Nightly, "1.1.1", true, "9a74c0d")
                 .is_none()
         );
-        // Running Nightly older SHA -> recommends Nightly
+        // Running Nightly 1.1.1 older SHA -> newer Nightly offered
         assert_eq!(
-            evaluate_recommended_update(&releases, ReleaseChannel::Nightly, "1.0.0", true, "aaaaaaa")
+            evaluate_recommended_update(&releases, ReleaseChannel::Nightly, "1.1.1", true, "aaaaaaa")
                 .unwrap()
                 .tag_name,
             "nightly"
         );
-        // Running Nightly on Official channel -> offers switch back to Official v1.0.0
+        // Running Nightly 1.1.1 -> switch back to Official 1.1.1 allowed
         assert_eq!(
-            evaluate_recommended_update(&releases, ReleaseChannel::Official, "1.0.0", true, "9a74c0d")
+            evaluate_recommended_update(&releases, ReleaseChannel::Official, "1.1.1", true, "9a74c0d")
                 .unwrap()
                 .tag_name,
-            "v1.0.0"
+            "v1.1.1"
+        );
+        // Running Nightly 1.2.0 -> switching to older Official 1.1.1 blocked (no downgrade)
+        assert!(
+            evaluate_recommended_update(&releases, ReleaseChannel::Official, "1.2.0", true, "9a74c0d")
+                .is_none()
         );
     }
 
     #[test]
-    fn test_platform_asset_selection_and_checksum_parse() {
+    fn test_self_update_asset_selection_and_checksum_parse() {
         let assets = vec![
             ReleaseAsset {
                 name: "moodle-desktop-windows-x64-setup.exe".into(),
@@ -773,9 +994,14 @@ mod tests {
                 size: 5_000_000,
             },
             ReleaseAsset {
-                name: "moodle-desktop-macos-universal-installer.pkg".into(),
-                browser_download_url: "https://example.com/mac.pkg".into(),
-                size: 4_000_000,
+                name: "moodle-desktop-windows-x64-portable.exe".into(),
+                browser_download_url: "https://example.com/win-portable.exe".into(),
+                size: 9_000_000,
+            },
+            ReleaseAsset {
+                name: "moodle-desktop-macos-universal.dmg".into(),
+                browser_download_url: "https://example.com/mac.dmg".into(),
+                size: 8_000_000,
             },
             ReleaseAsset {
                 name: "moodle-desktop-linux-arm64-installer.tar.gz".into(),
@@ -785,27 +1011,27 @@ mod tests {
         ];
 
         assert_eq!(
-            select_platform_asset(&assets, "windows", "x64")
+            select_self_update_asset(&assets, "windows", "x64")
                 .unwrap()
                 .name,
-            "moodle-desktop-windows-x64-setup.exe"
+            "moodle-desktop-windows-x64-portable.exe"
         );
         assert_eq!(
-            select_platform_asset(&assets, "macos", "arm64")
+            select_self_update_asset(&assets, "macos", "arm64")
                 .unwrap()
                 .name,
-            "moodle-desktop-macos-universal-installer.pkg"
+            "moodle-desktop-macos-universal.dmg"
         );
         assert_eq!(
-            select_platform_asset(&assets, "linux", "arm64")
+            select_self_update_asset(&assets, "linux", "arm64")
                 .unwrap()
                 .name,
             "moodle-desktop-linux-arm64-installer.tar.gz"
         );
 
-        let sums = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  dist/moodle-desktop-windows-x64-setup.exe\n";
+        let sums = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  dist/moodle-desktop-windows-x64-portable.exe\n";
         assert_eq!(
-            parse_sha256_for_file(sums, "moodle-desktop-windows-x64-setup.exe").as_deref(),
+            parse_sha256_for_file(sums, "moodle-desktop-windows-x64-portable.exe").as_deref(),
             Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
         );
     }

@@ -1,4 +1,4 @@
-use egui::{Align, Color32, ComboBox, CornerRadius, Frame, Layout, Margin, RichText, Slider, Stroke, Ui};
+use egui::{Align, Color32, CornerRadius, Frame, Layout, Margin, RichText, Slider, Stroke, Ui};
 
 use crate::api::SiteInfo;
 use crate::core::{
@@ -19,7 +19,7 @@ pub enum MoreAction {
     SendTestNotification,
     CheckForUpdates,
     DownloadUpdate(UpdateRelease),
-    LaunchDownloadedUpdate(std::path::PathBuf),
+    ApplyDownloadedUpdate(std::path::PathBuf),
     SwitchAccount(String),
     AddNewEnvironment,
     OpenDownloadsFolder,
@@ -38,8 +38,6 @@ pub fn render_more_view(
     settings: &mut AppSettings,
     os_toasts_enabled: bool,
     update_status: &UpdateStatus,
-    available_releases: &[UpdateRelease],
-    selected_release_tag: &mut String,
 ) -> Option<MoreAction> {
     let mut action = None;
     let mut settings_changed = false;
@@ -70,8 +68,6 @@ pub fn render_more_view(
                     pal,
                     settings,
                     update_status,
-                    available_releases,
-                    selected_release_tag,
                     &mut settings_changed,
                 ) {
                     action = Some(a);
@@ -107,15 +103,9 @@ pub fn render_more_view(
                 action = Some(a);
             }
             ui.add_space(10.0);
-            if let Some(a) = render_updates_card(
-                ui,
-                pal,
-                settings,
-                update_status,
-                available_releases,
-                selected_release_tag,
-                &mut settings_changed,
-            ) {
+            if let Some(a) =
+                render_updates_card(ui, pal, settings, update_status, &mut settings_changed)
+            {
                 action = Some(a);
             }
             ui.add_space(10.0);
@@ -584,14 +574,11 @@ fn render_appearance_card(
     action
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_updates_card(
     ui: &mut Ui,
     pal: &MoodlePalette,
     settings: &mut AppSettings,
     update_status: &UpdateStatus,
-    available_releases: &[UpdateRelease],
-    selected_release_tag: &mut String,
     settings_changed: &mut bool,
 ) -> Option<MoreAction> {
     let mut action = None;
@@ -730,21 +717,43 @@ fn render_updates_card(
                 );
             }
             UpdateStatus::Available(rel) => {
+                let is_track_switch = rel.is_nightly != is_nightly_build;
+                let heading = if is_track_switch {
+                    if rel.is_nightly {
+                        format!("Switch to Nightly: {}", rel.display_name)
+                    } else {
+                        format!("Switch to Official: {}", rel.display_name)
+                    }
+                } else {
+                    format!("Update available: {}", rel.display_name)
+                };
+                let btn_label = if is_track_switch {
+                    if rel.is_nightly {
+                        "Switch to Nightly & Restart"
+                    } else {
+                        "Switch to Official & Restart"
+                    }
+                } else {
+                    "Update & Restart"
+                };
+
                 Frame::NONE
                     .fill(pal.orange_soft)
                     .stroke(Stroke::new(1.0_f32, MOODLE_ORANGE))
                     .corner_radius(CornerRadius::same(8))
                     .inner_margin(Margin::symmetric(12, 10))
                     .show(ui, |ui| {
-                        ui.set_min_width(ui.available_width());
+                        let box_w = ui.available_width();
+                        ui.set_min_width(box_w);
+                        ui.set_max_width(box_w);
                         ui.horizontal_wrapped(|ui| {
                             ui.label(
-                                RichText::new(format!("Update available: {}", rel.display_name))
+                                RichText::new(heading)
                                     .size(13.0)
                                     .strong()
                                     .color(pal.text_primary),
                             );
-                            if let Some(asset) = &rel.installer_asset {
+                            if let Some(asset) = &rel.update_asset {
                                 let sz = format_filesize(asset.size as i64);
                                 if !sz.is_empty() {
                                     pill_badge(ui, &sz, pal.bg_card, pal.text_secondary);
@@ -783,9 +792,8 @@ fn render_updates_card(
 
                         ui.add_space(8.0);
                         ui.horizontal_wrapped(|ui| {
-                            if rel.installer_asset.is_some()
-                                && primary_icon_button(ui, Icon::Download, "Download & Install")
-                                    .clicked()
+                            if rel.update_asset.is_some()
+                                && primary_icon_button(ui, Icon::Download, btn_label).clicked()
                             {
                                 action = Some(MoreAction::DownloadUpdate(rel.clone()));
                             }
@@ -820,7 +828,7 @@ fn render_updates_card(
                                 ui.spacing_mut().item_spacing.y = 2.0;
                                 ui.add(
                                     egui::Label::new(
-                                        RichText::new(format!("Downloading {version}..."))
+                                        RichText::new(format!("Updating to {version}..."))
                                             .size(12.0)
                                             .strong()
                                             .color(MOODLE_BLUE),
@@ -839,7 +847,7 @@ fn render_updates_card(
                         });
                     });
             }
-            UpdateStatus::Downloaded {
+            UpdateStatus::ReadyToRestart {
                 version,
                 path,
                 sha256_verified,
@@ -850,10 +858,12 @@ fn render_updates_card(
                     .corner_radius(CornerRadius::same(8))
                     .inner_margin(Margin::symmetric(12, 10))
                     .show(ui, |ui| {
-                        ui.set_min_width(ui.available_width());
+                        let box_w = ui.available_width();
+                        ui.set_min_width(box_w);
+                        ui.set_max_width(box_w);
                         ui.horizontal_wrapped(|ui| {
                             ui.label(
-                                RichText::new(format!("{version} ready to install"))
+                                RichText::new(format!("{version} ready to apply"))
                                     .size(12.5)
                                     .strong()
                                     .color(MOODLE_GREEN),
@@ -868,77 +878,14 @@ fn render_updates_card(
                             }
                         });
                         ui.add_space(6.0);
-                        if primary_icon_button(ui, Icon::ExternalLink, "Launch Installer").clicked()
-                        {
-                            action = Some(MoreAction::LaunchDownloadedUpdate(path.clone()));
+                        if primary_icon_button(ui, Icon::Refresh, "Restart & Update").clicked() {
+                            action = Some(MoreAction::ApplyDownloadedUpdate(path.clone()));
                         }
                     });
             }
             UpdateStatus::Error(err) => {
                 ui.add(egui::Label::new(RichText::new(err).size(11.5).color(MOODLE_RED)).wrap());
             }
-        }
-
-        // Interactive Version Selector: pick any Official or Nightly release to install/switch to
-        if !available_releases.is_empty() {
-            ui.add_space(10.0);
-            ui.separator();
-            ui.add_space(8.0);
-            ui.label(
-                RichText::new("Install or Switch to a Specific Version")
-                    .size(12.0)
-                    .strong()
-                    .color(pal.text_secondary),
-            );
-            ui.add_space(4.0);
-
-            if selected_release_tag.is_empty()
-                || !available_releases
-                    .iter()
-                    .any(|r| r.tag_name == *selected_release_tag)
-            {
-                *selected_release_tag = available_releases[0].tag_name.clone();
-            }
-
-            let chosen = available_releases
-                .iter()
-                .find(|r| r.tag_name == *selected_release_tag)
-                .unwrap_or(&available_releases[0]);
-
-            let busy = matches!(update_status, UpdateStatus::Downloading { .. });
-            ui.horizontal_wrapped(|ui| {
-                ComboBox::from_id_salt("release_version_picker")
-                    .selected_text(&chosen.display_name)
-                    .width(210.0)
-                    .show_ui(ui, |ui| {
-                        for rel in available_releases {
-                            let date_suffix = rel
-                                .published_at
-                                .split('T')
-                                .next()
-                                .filter(|d| !d.is_empty())
-                                .map(|d| format!(" ({d})"))
-                                .unwrap_or_default();
-                            ui.selectable_value(
-                                selected_release_tag,
-                                rel.tag_name.clone(),
-                                format!("{}{}", rel.display_name, date_suffix),
-                            );
-                        }
-                    });
-
-                if !busy
-                    && chosen.installer_asset.is_some()
-                    && secondary_icon_button(ui, pal, Icon::Download, "Install Selected").clicked()
-                {
-                    action = Some(MoreAction::DownloadUpdate(chosen.clone()));
-                }
-                if !chosen.html_url.is_empty()
-                    && secondary_icon_button(ui, pal, Icon::ExternalLink, "Notes").clicked()
-                {
-                    let _ = open::that(&chosen.html_url);
-                }
-            });
         }
     });
 

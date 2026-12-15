@@ -95,8 +95,6 @@ pub struct MoodleDesktopApp {
     last_poll_at: Instant,
     toast: Option<ToastBanner>,
     update_status: UpdateStatus,
-    available_releases: Vec<UpdateRelease>,
-    selected_release_tag: String,
     update_banner_dismissed: bool,
     pending_activity: Option<MoodleActivityLink>,
 }
@@ -171,8 +169,6 @@ impl MoodleDesktopApp {
             last_poll_at: Instant::now(),
             toast: None,
             update_status: UpdateStatus::Idle,
-            available_releases: Vec::new(),
-            selected_release_tag: String::new(),
             update_banner_dismissed: false,
             pending_activity: None,
         };
@@ -194,7 +190,7 @@ impl MoodleDesktopApp {
         let tx = self.tx.clone();
         let ctx_c = ctx.clone();
         self.rt.spawn(async move {
-            let res = UpdateService::fetch_releases_and_check(channel)
+            let res = UpdateService::check_for_updates(channel)
                 .await
                 .map_err(|e| e.to_string());
             let _ = tx.send(AppEvent::UpdateCheckCompleted {
@@ -207,10 +203,10 @@ impl MoodleDesktopApp {
 
     fn download_update(&mut self, release: UpdateRelease, ctx: &egui::Context) {
         let filename = release
-            .installer_asset
+            .update_asset
             .as_ref()
             .map(|a| a.name.clone())
-            .unwrap_or_else(|| "installer".into());
+            .unwrap_or_else(|| "update".into());
         let label = release.display_name.clone();
         self.update_status = UpdateStatus::Downloading {
             version: label.clone(),
@@ -219,7 +215,7 @@ impl MoodleDesktopApp {
         let updates_dir = self.storage.data_dir().join("updates");
         let tx = self.tx.clone();
         let ctx_c = ctx.clone();
-        self.show_toast(format!("Downloading {label}..."), false);
+        self.show_toast(format!("Updating to {label}..."), false);
         self.rt.spawn(async move {
             let res = UpdateService::download_update(&release, &updates_dir)
                 .await
@@ -1094,29 +1090,26 @@ impl MoodleDesktopApp {
                     Err(e) => self.show_toast(format!("Could not load quiz review: {e}"), true),
                 },
                 AppEvent::UpdateCheckCompleted { result, manual } => match result {
-                    Ok(check) => {
-                        self.available_releases = check.available_releases;
-                        if let Some(release) = check.recommended_update {
-                            self.update_banner_dismissed = false;
-                            if manual {
-                                self.show_toast(
-                                    format!("Update available: {}", release.display_name),
-                                    false,
-                                );
-                            }
-                            self.update_status = UpdateStatus::Available(release);
-                        } else {
-                            self.update_status = UpdateStatus::UpToDate;
-                            if manual {
-                                self.show_toast(
-                                    format!(
-                                        "Up to date on {} ({} releases found).",
-                                        self.settings.update_channel.label(),
-                                        self.available_releases.len()
-                                    ),
-                                    false,
-                                );
-                            }
+                    Ok(Some(release)) => {
+                        self.update_banner_dismissed = false;
+                        if manual {
+                            self.show_toast(
+                                format!("Update ready: {}", release.display_name),
+                                false,
+                            );
+                        }
+                        self.update_status = UpdateStatus::Available(release);
+                    }
+                    Ok(None) => {
+                        self.update_status = UpdateStatus::UpToDate;
+                        if manual {
+                            self.show_toast(
+                                format!(
+                                    "You are up to date on {}.",
+                                    self.settings.update_channel.label()
+                                ),
+                                false,
+                            );
                         }
                     }
                     Err(e) => {
@@ -1131,18 +1124,32 @@ impl MoodleDesktopApp {
                 },
                 AppEvent::UpdateDownloaded { version, result } => match result {
                     Ok((path, sha256_verified)) => {
-                        let msg = if sha256_verified {
-                            format!("Downloaded {version} (SHA-256 verified). Launching installer...")
-                        } else {
-                            format!("Downloaded {version}. Launching installer...")
-                        };
-                        self.show_toast(msg, false);
-                        let _ = UpdateService::launch_installer(&path);
-                        self.update_status = UpdateStatus::Downloaded {
-                            version,
-                            path,
-                            sha256_verified,
-                        };
+                        match UpdateService::apply_update_and_relaunch(&path) {
+                            Ok(true) => {
+                                // Binary replaced & relaunched (or elevated swap in progress): exit cleanly now.
+                                self.allow_quit = true;
+                                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                            }
+                            Ok(false) => {
+                                self.show_toast(
+                                    format!("Downloaded {version} — follow the OS prompt to finish."),
+                                    false,
+                                );
+                                self.update_status = UpdateStatus::ReadyToRestart {
+                                    version,
+                                    path,
+                                    sha256_verified,
+                                };
+                            }
+                            Err(e) => {
+                                self.show_toast(format!("Could not apply update: {e}"), true);
+                                self.update_status = UpdateStatus::ReadyToRestart {
+                                    version,
+                                    path,
+                                    sha256_verified,
+                                };
+                            }
+                        }
                     }
                     Err(e) => {
                         self.update_status = UpdateStatus::Error(e.clone());
@@ -1849,8 +1856,8 @@ impl eframe::App for MoodleDesktopApp {
                                     {
                                         let _ = open::that(&release.html_url);
                                     }
-                                    if release.installer_asset.is_some()
-                                        && ui.small_button("Download & Install").clicked()
+                                    if release.update_asset.is_some()
+                                        && ui.small_button("Update & Restart").clicked()
                                     {
                                         download_clicked = true;
                                     }
@@ -2203,8 +2210,6 @@ impl eframe::App for MoodleDesktopApp {
                                     &mut self.settings,
                                     os_toasts_ok,
                                     &self.update_status,
-                                    &self.available_releases,
-                                    &mut self.selected_release_tag,
                                 ) {
                                     match act {
                                         MoreAction::SaveSettings => {
@@ -2246,12 +2251,21 @@ impl eframe::App for MoodleDesktopApp {
                                         MoreAction::DownloadUpdate(rel) => {
                                             self.download_update(rel, ctx);
                                         }
-                                        MoreAction::LaunchDownloadedUpdate(path) => {
-                                            if let Err(e) = UpdateService::launch_installer(&path) {
-                                                self.show_toast(
-                                                    format!("Could not launch installer: {e}"),
-                                                    true,
-                                                );
+                                        MoreAction::ApplyDownloadedUpdate(path) => {
+                                            match UpdateService::apply_update_and_relaunch(&path) {
+                                                Ok(true) => {
+                                                    self.allow_quit = true;
+                                                    ctx.send_viewport_cmd(
+                                                        egui::ViewportCommand::Close,
+                                                    );
+                                                }
+                                                Ok(false) => {}
+                                                Err(e) => {
+                                                    self.show_toast(
+                                                        format!("Could not apply update: {e}"),
+                                                        true,
+                                                    );
+                                                }
                                             }
                                         }
                                         MoreAction::SendTestNotification => {

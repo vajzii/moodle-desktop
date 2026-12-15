@@ -16,4 +16,4 @@ pub use identity::AppIdentity;
 pub use notifications::NotificationService;
 pub use storage::StorageRepository;
 pub use tray::{load_moodle_logo_color_image, SystemTrayController, TrayAction};
-pub use updater::{UpdateCheckResult, UpdateRelease, UpdateService, UpdateStatus};
+pub use updater::{UpdateRelease, UpdateService, UpdateStatus};
