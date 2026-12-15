@@ -4,12 +4,14 @@ use egui::{Align, Color32, Layout, RichText, Sense, Ui};
 
 use crate::api::{Course, CourseSection, PopupNotification};
 use crate::core::html::{decode_moodle_text, html_to_plain_text};
-use crate::core::notifications::resolve_course_id_for_notification;
+use crate::core::notifications::{
+    parse_moodle_activity_url, resolve_notification_activity, MoodleActivityLink,
+};
 
 use super::icons::Icon;
 use super::theme::{
     compact_card_frame, format_timestamp, highlighted_card_frame, icon_only_button,
-    moodle_checkbox, pill_badge, primary_icon_button, render_html, secondary_button,
+    moodle_checkbox, pill_badge, primary_icon_button, render_html_in_app, secondary_button,
     secondary_icon_button, MoodlePalette, MOODLE_ORANGE, MOODLE_RED,
 };
 
@@ -25,9 +27,7 @@ pub enum NotificationsAction {
     MarkAllRead,
     OpenNotification {
         notification_id: i64,
-        course_id: Option<i64>,
-        open_assignments: bool,
-        fallback_url: Option<String>,
+        link: MoodleActivityLink,
     },
 }
 
@@ -114,14 +114,17 @@ pub fn render_notifications_view(
             };
 
             let is_expanded = state.expanded_id == Some(notif.id);
-            let resolved_course =
-                resolve_course_id_for_notification(notif, courses, course_sections);
-            let is_assign_notif = notif.component == "mod_assign"
-                || notif
-                    .contexturl
-                    .as_deref()
-                    .map(|u| u.contains("/mod/assign/"))
-                    .unwrap_or(false);
+            let link = resolve_notification_activity(notif, courses, course_sections);
+            let open_label = if link.modname.as_deref() == Some("messages") {
+                "Open Messages"
+            } else if link.cmid.is_some()
+                || link.discussion_id.is_some()
+                || link.modname.is_some()
+            {
+                "Go to Activity"
+            } else {
+                "Open Course"
+            };
 
             frame.show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
@@ -160,35 +163,24 @@ pub fn render_notifications_view(
                         .response
                         .interact(Sense::click());
 
-                    if header_resp.clicked() && resolved_course.is_some() {
-                        action = Some(NotificationsAction::OpenNotification {
-                            notification_id: notif.id,
-                            course_id: resolved_course,
-                            open_assignments: is_assign_notif,
-                            fallback_url: notif.contexturl.clone(),
-                        });
+                    if header_resp.clicked() {
+                        if link.has_target() {
+                            action = Some(NotificationsAction::OpenNotification {
+                                notification_id: notif.id,
+                                link: link.clone(),
+                            });
+                        } else {
+                            state.expanded_id = if is_expanded { None } else { Some(notif.id) };
+                        }
                     }
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if let Some(url) = &notif.contexturl {
-                            if !url.is_empty()
-                                && icon_only_button(ui, pal, Icon::ExternalLink, "Open in browser")
-                                    .clicked()
-                            {
-                                let _ = open::that(url);
-                                if !notif.read {
-                                    action = Some(NotificationsAction::MarkRead(notif.id));
-                                }
-                            }
-                        }
-                        if resolved_course.is_some()
-                            && primary_icon_button(ui, Icon::Book, "Open Course").clicked()
+                        if link.has_target()
+                            && primary_icon_button(ui, Icon::ChevronRight, open_label).clicked()
                         {
                             action = Some(NotificationsAction::OpenNotification {
                                 notification_id: notif.id,
-                                course_id: resolved_course,
-                                open_assignments: is_assign_notif,
-                                fallback_url: notif.contexturl.clone(),
+                                link: link.clone(),
                             });
                         }
                         if !notif.read
@@ -212,7 +204,19 @@ pub fn render_notifications_view(
                     } else {
                         &notif.text
                     };
-                    render_html(ui, pal, body);
+                    if let Some(clicked_href) = render_html_in_app(ui, pal, body) {
+                        let mut target =
+                            parse_moodle_activity_url(&clicked_href).unwrap_or_else(|| link.clone());
+                        if target.course_id.is_none() {
+                            target.course_id = link.course_id;
+                        }
+                        if target.has_target() {
+                            action = Some(NotificationsAction::OpenNotification {
+                                notification_id: notif.id,
+                                link: target,
+                            });
+                        }
+                    }
                 } else {
                     let preview_raw = if !notif.smallmessage.trim().is_empty() {
                         &notif.smallmessage

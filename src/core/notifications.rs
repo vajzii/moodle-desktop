@@ -24,18 +24,34 @@ const WINDOWS_APP_ID: &str = "MoodleDesktop.App";
 #[cfg(target_os = "macos")]
 const MACOS_BUNDLE_ID: &str = "org.moodledesktop.app";
 
+/// Parsed internal Moodle destination extracted from a notification's `contexturl` or HTML link.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MoodleActivityLink {
+    pub course_id: Option<i64>,
+    pub cmid: Option<i64>,
+    pub instance: Option<i64>,
+    pub modname: Option<String>,
+    pub discussion_id: Option<i64>,
+}
+
+impl MoodleActivityLink {
+    pub fn has_target(&self) -> bool {
+        self.course_id.is_some()
+            || self.cmid.is_some()
+            || self.discussion_id.is_some()
+            || self.modname.as_deref() == Some("messages")
+    }
+}
+
 /// Destination opened inside Moodle Desktop when the user clicks an OS toast notification.
 #[derive(Debug, Clone)]
 pub enum NotificationTarget {
     Home,
-    Course {
-        course_id: i64,
-        open_assignments: bool,
-    },
+    Activity(MoodleActivityLink),
     Conversation(i64),
     NotificationsTab {
         notification_id: i64,
-        course_id: Option<i64>,
+        link: Option<MoodleActivityLink>,
     },
 }
 
@@ -309,20 +325,14 @@ impl NotificationService {
                     } else {
                         html_to_plain_text(&n.text)
                     };
-                    let course_id = resolve_course_id_for_notification(n, courses, course_sections);
-                    let target = match course_id {
-                        Some(cid) => NotificationTarget::Course {
-                            course_id: cid,
-                            open_assignments: n.component == "mod_assign"
-                                || n.contexturl
-                                    .as_deref()
-                                    .map(|u| u.contains("/mod/assign/"))
-                                    .unwrap_or(false),
-                        },
-                        None => NotificationTarget::NotificationsTab {
+                    let link = resolve_notification_activity(n, courses, course_sections);
+                    let target = if link.has_target() {
+                        NotificationTarget::Activity(link)
+                    } else {
+                        NotificationTarget::NotificationsTab {
                             notification_id: n.id,
-                            course_id: None,
-                        },
+                            link: None,
+                        }
                     };
                     self.send(&title, &body, target);
                     fired += 1;
@@ -391,10 +401,18 @@ impl NotificationService {
                             .map(|c| decode_moodle_text(&c.fullname))
                             .unwrap_or_else(|| site_name.to_string());
                         let target = match &ev.course {
-                            Some(c) => NotificationTarget::Course {
-                                course_id: c.id,
-                                open_assignments: ev.modulename.as_deref() == Some("assign"),
-                            },
+                            Some(c) => {
+                                let mut link = ev
+                                    .url
+                                    .as_deref()
+                                    .and_then(parse_moodle_activity_url)
+                                    .unwrap_or_default();
+                                link.course_id = Some(c.id);
+                                if link.modname.is_none() {
+                                    link.modname = ev.modulename.clone();
+                                }
+                                NotificationTarget::Activity(link)
+                            }
                             None => NotificationTarget::Home,
                         };
                         self.send(
@@ -408,6 +426,129 @@ impl NotificationService {
             }
         }
     }
+}
+
+/// Parses an internal Moodle URL (course, module activity, forum discussion, grades, messages)
+/// into a structured [`MoodleActivityLink`] for in-app navigation.
+pub fn parse_moodle_activity_url(url_str: &str) -> Option<MoodleActivityLink> {
+    let parsed = url::Url::parse(url_str.trim()).ok()?;
+    let path = parsed.path().to_ascii_lowercase();
+
+    let query_i64 = |keys: &[&str]| -> Option<i64> {
+        parsed
+            .query_pairs()
+            .find(|(k, _)| keys.iter().any(|key| k.eq_ignore_ascii_case(key)))
+            .and_then(|(_, v)| v.parse::<i64>().ok())
+    };
+
+    // 1. Messages URL
+    if path.contains("/message/") {
+        return Some(MoodleActivityLink {
+            modname: Some("messages".into()),
+            ..Default::default()
+        });
+    }
+
+    // 2. Gradebook URL (`/grade/report/user/index.php?id=<course_id>`)
+    if path.contains("/grade/") {
+        let course_id = query_i64(&["id", "course", "courseid"]);
+        if course_id.is_some() {
+            return Some(MoodleActivityLink {
+                course_id,
+                modname: Some("grades".into()),
+                ..Default::default()
+            });
+        }
+    }
+
+    // 3. Direct course page (`/course/view.php?id=<course_id>`)
+    if path.contains("/course/view.php") {
+        let course_id = query_i64(&["id", "course", "courseid"]);
+        if course_id.is_some() {
+            return Some(MoodleActivityLink {
+                course_id,
+                ..Default::default()
+            });
+        }
+    }
+
+    // 4. Activity module URL (`/mod/<modname>/view.php?id=<cmid>` or `/mod/forum/discuss.php?d=<did>`)
+    if let Some(mod_pos) = path.find("/mod/") {
+        let after = &path[mod_pos + 5..];
+        let modname = after.split('/').next().unwrap_or("").trim().to_string();
+        if !modname.is_empty() {
+            let course_id = query_i64(&["course", "courseid"]);
+            if modname == "forum" && path.contains("discuss.php") {
+                let discussion_id = query_i64(&["d", "discussion"]);
+                let cmid = query_i64(&["cmid", "id"]);
+                return Some(MoodleActivityLink {
+                    course_id,
+                    cmid,
+                    modname: Some(modname),
+                    discussion_id,
+                    ..Default::default()
+                });
+            }
+
+            let cmid = query_i64(&["cmid", "id"]);
+            if cmid.is_some() || course_id.is_some() {
+                return Some(MoodleActivityLink {
+                    course_id,
+                    cmid,
+                    modname: Some(modname),
+                    ..Default::default()
+                });
+            }
+        }
+    }
+
+    None
+}
+
+/// Resolves a Moodle popup notification into the most specific in-app [`MoodleActivityLink`]
+/// available (using `contexturl`, cached `course_sections`, `component`, and course title match).
+pub fn resolve_notification_activity(
+    notif: &PopupNotification,
+    courses: &[Course],
+    course_sections: &HashMap<i64, Vec<CourseSection>>,
+) -> MoodleActivityLink {
+    let mut link = notif
+        .contexturl
+        .as_deref()
+        .and_then(parse_moodle_activity_url)
+        .unwrap_or_default();
+
+    if link.modname.is_none() {
+        if let Some(stripped) = notif.component.strip_prefix("mod_") {
+            if !stripped.is_empty() {
+                link.modname = Some(stripped.to_string());
+            }
+        }
+    }
+
+    // Look up cached course_id & instance from already-loaded course sections if cmid is known
+    if let Some(cmid) = link.cmid {
+        if link.course_id.is_none() || link.instance.is_none() {
+            for (cid, secs) in course_sections {
+                for sec in secs {
+                    if let Some(m) = sec.modules.iter().find(|m| m.id == cmid) {
+                        link.course_id = Some(*cid);
+                        link.instance = Some(m.instance);
+                        if link.modname.is_none() {
+                            link.modname = Some(m.modname.clone());
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    if link.course_id.is_none() {
+        link.course_id = resolve_course_id_for_notification(notif, courses, course_sections);
+    }
+
+    link
 }
 
 /// Attempts to map a Moodle popup notification to its enrolled course ID
@@ -623,6 +764,27 @@ mod tests {
             resolve_course_id_for_notification(&notif, &[], &HashMap::new()),
             Some(77)
         );
+
+        let assign_link = parse_moodle_activity_url(
+            "https://moodle.example.edu/mod/assign/view.php?id=512&action=view",
+        )
+        .unwrap();
+        assert_eq!(assign_link.cmid, Some(512));
+        assert_eq!(assign_link.modname.as_deref(), Some("assign"));
+
+        let forum_link = parse_moodle_activity_url(
+            "https://moodle.example.edu/mod/forum/discuss.php?d=88#p123",
+        )
+        .unwrap();
+        assert_eq!(forum_link.modname.as_deref(), Some("forum"));
+        assert_eq!(forum_link.discussion_id, Some(88));
+
+        let grade_link = parse_moodle_activity_url(
+            "https://moodle.example.edu/grade/report/user/index.php?id=19",
+        )
+        .unwrap();
+        assert_eq!(grade_link.course_id, Some(19));
+        assert_eq!(grade_link.modname.as_deref(), Some("grades"));
     }
 
     #[cfg(target_os = "windows")]

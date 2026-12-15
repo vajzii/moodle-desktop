@@ -16,7 +16,7 @@ use tracing::{error, info, warn};
 
 use crate::api::{CourseSection, MoodleClient};
 use crate::core::autostart::AutostartManager;
-use crate::core::notifications::NotificationTarget;
+use crate::core::notifications::{MoodleActivityLink, NotificationTarget};
 use crate::core::{
     load_moodle_logo_color_image, AppSettings, NotificationService, RecentSite, SavedAccount,
     StorageRepository, SystemTrayController, TrayAction, UpdateRelease, UpdateService,
@@ -98,6 +98,7 @@ pub struct MoodleDesktopApp {
     available_releases: Vec<UpdateRelease>,
     selected_release_tag: String,
     update_banner_dismissed: bool,
+    pending_activity: Option<MoodleActivityLink>,
 }
 
 impl MoodleDesktopApp {
@@ -173,6 +174,7 @@ impl MoodleDesktopApp {
             available_releases: Vec::new(),
             selected_release_tag: String::new(),
             update_banner_dismissed: false,
+            pending_activity: None,
         };
 
         if let Some(acc) = active_account {
@@ -236,6 +238,192 @@ impl MoodleDesktopApp {
             is_error,
             expires_at: Instant::now() + Duration::from_secs(5),
         });
+    }
+
+    /// Navigates directly to a Moodle activity or course inside the app (never launching a browser).
+    /// When only `cmid` is known, resolves the parent course & activity via `core_course_get_course_module`.
+    fn navigate_to_activity_link(&mut self, link: MoodleActivityLink, ctx: &egui::Context) {
+        if link.modname.as_deref() == Some("messages") {
+            self.active_tab = NavTab::Messages;
+            return;
+        }
+
+        if let Some(cid) = link.course_id {
+            self.active_tab = NavTab::Courses;
+            self.pending_activity = Some(link);
+            let already_loaded = self.workspace.course_sections.contains_key(&cid);
+            self.handle_courses_action(CoursesAction::SelectCourse(cid), ctx);
+            if already_loaded {
+                self.apply_pending_activity(cid, ctx);
+            }
+            return;
+        }
+
+        if let Some(cmid) = link.cmid {
+            if let Some(client) = self.client.clone() {
+                self.show_toast("Opening activity...", false);
+                let tx = self.tx.clone();
+                let ctx_c = ctx.clone();
+                let discussion_id = link.discussion_id;
+                let fallback_modname = link.modname.clone();
+                self.rt.spawn(async move {
+                    let res = client
+                        .get_course_module(cmid)
+                        .await
+                        .map(|cm| MoodleActivityLink {
+                            course_id: Some(cm.course),
+                            cmid: Some(cm.id),
+                            instance: Some(cm.instance),
+                            modname: if cm.modname.is_empty() {
+                                fallback_modname
+                            } else {
+                                Some(cm.modname)
+                            },
+                            discussion_id,
+                        })
+                        .map_err(|e| e.to_string());
+                    let _ = tx.send(AppEvent::ActivityLinkResolved(res));
+                    ctx_c.request_repaint();
+                });
+                return;
+            }
+        }
+
+        // Check if a forum discussion ID matches an already-loaded discussion
+        if let Some(did) = link.discussion_id {
+            for (forum_id, discs) in &self.workspace.forum_discussions {
+                if discs.iter().any(|d| d.discussion == did || d.id == did) {
+                    if let Some((&cid, _)) = self
+                        .workspace
+                        .course_forums
+                        .iter()
+                        .find(|(_, fs)| fs.iter().any(|f| f.id == *forum_id))
+                    {
+                        let mut resolved = link;
+                        resolved.course_id = Some(cid);
+                        resolved.instance = Some(*forum_id);
+                        self.navigate_to_activity_link(resolved, ctx);
+                        return;
+                    }
+                }
+            }
+        }
+
+        self.show_toast("Could not locate this activity inside your enrolled courses.", true);
+    }
+
+    /// Deep-links to the exact Assignment, Forum, Quiz, Attendance, Grades tab, or course module
+    /// once `course_id`'s content has loaded.
+    fn apply_pending_activity(&mut self, course_id: i64, ctx: &egui::Context) {
+        let Some(pending) = self.pending_activity.clone() else {
+            return;
+        };
+        if pending.course_id != Some(course_id) {
+            return;
+        }
+
+        let modname = pending.modname.as_deref().unwrap_or("");
+        match modname {
+            "grades" => {
+                self.courses_state.detail_tab = Some(crate::ui::courses::CourseDetailTab::Grades);
+                self.pending_activity = None;
+            }
+            "assign" => {
+                self.courses_state.detail_tab =
+                    Some(crate::ui::courses::CourseDetailTab::Assignments);
+                if let Some(assigns) = self.workspace.course_assignments.get(&course_id) {
+                    let target = assigns
+                        .iter()
+                        .find(|a| {
+                            pending.cmid.map(|id| a.cmid == id).unwrap_or(false)
+                                || pending.instance.map(|id| a.id == id).unwrap_or(false)
+                        })
+                        .or_else(|| assigns.first());
+                    if let Some(a) = target {
+                        let aid = a.id;
+                        self.courses_state.selected_assignment_id = Some(aid);
+                        self.handle_courses_action(CoursesAction::LoadAssignmentStatus(aid), ctx);
+                        self.pending_activity = None;
+                    }
+                }
+            }
+            "forum" => {
+                self.courses_state.detail_tab = Some(crate::ui::courses::CourseDetailTab::Forums);
+                if let Some(forums) = self.workspace.course_forums.get(&course_id) {
+                    let target = forums
+                        .iter()
+                        .find(|f| {
+                            pending.cmid.map(|id| f.cmid == id).unwrap_or(false)
+                                || pending.instance.map(|id| f.id == id).unwrap_or(false)
+                        })
+                        .or_else(|| forums.first());
+                    if let Some(f) = target {
+                        let fid = f.id;
+                        self.courses_state.selected_forum_id = Some(fid);
+                        self.handle_courses_action(CoursesAction::LoadForumDiscussions(fid), ctx);
+                        if let Some(did) = pending.discussion_id {
+                            self.courses_state.selected_discussion_id = Some(did);
+                            self.handle_courses_action(CoursesAction::LoadDiscussionPosts(did), ctx);
+                        }
+                        self.pending_activity = None;
+                    }
+                }
+            }
+            _ => {
+                self.courses_state.detail_tab = Some(crate::ui::courses::CourseDetailTab::Course);
+                if let Some(secs) = self.workspace.course_sections.get(&course_id) {
+                    let mut found_module: Option<(i64, i64, i64, String)> = None;
+                    for sec in secs {
+                        if let Some(m) = sec.modules.iter().find(|m| {
+                            pending.cmid.map(|id| m.id == id).unwrap_or(false)
+                                || (pending.instance.is_some()
+                                    && pending.instance == Some(m.instance)
+                                    && (modname.is_empty() || m.modname == modname))
+                        }) {
+                            found_module = Some((sec.id, m.id, m.instance, m.modname.clone()));
+                            break;
+                        }
+                    }
+
+                    if let Some((sec_id, cmid, instance, mname)) = found_module {
+                        self.courses_state.collapsed_sections.remove(&sec_id);
+                        self.courses_state.expanded_modules.insert(cmid);
+                        if mname == "quiz" {
+                            self.handle_courses_action(
+                                CoursesAction::LoadQuizOverview(instance),
+                                ctx,
+                            );
+                        } else if matches!(
+                            mname.as_str(),
+                            "attendance"
+                                | "choice"
+                                | "feedback"
+                                | "questionnaire"
+                                | "checklist"
+                                | "scheduler"
+                                | "h5pactivity"
+                                | "lesson"
+                                | "workshop"
+                                | "wiki"
+                                | "glossary"
+                        ) {
+                            self.handle_courses_action(
+                                CoursesAction::LoadModuleActivity {
+                                    course_id,
+                                    cmid,
+                                    instance,
+                                    modname: mname,
+                                },
+                                ctx,
+                            );
+                        }
+                        self.pending_activity = None;
+                    } else if pending.cmid.is_none() && pending.instance.is_none() {
+                        self.pending_activity = None;
+                    }
+                }
+            }
+        }
     }
 
     fn update_tray_status(&self) {
@@ -532,6 +720,7 @@ impl MoodleDesktopApp {
                     if let Ok(q) = quizzes {
                         self.workspace.course_quizzes.insert(course_id, q);
                     }
+                    self.apply_pending_activity(course_id, ctx);
                 }
                 AppEvent::ModuleActivityLoaded {
                     cmid,
@@ -759,19 +948,8 @@ impl MoodleDesktopApp {
                             NotificationTarget::Home => {
                                 self.active_tab = NavTab::Home;
                             }
-                            NotificationTarget::Course {
-                                course_id,
-                                open_assignments,
-                            } => {
-                                self.active_tab = NavTab::Courses;
-                                self.handle_courses_action(
-                                    CoursesAction::SelectCourse(course_id),
-                                    ctx,
-                                );
-                                if open_assignments {
-                                    self.courses_state.detail_tab =
-                                        Some(crate::ui::courses::CourseDetailTab::Assignments);
-                                }
+                            NotificationTarget::Activity(link) => {
+                                self.navigate_to_activity_link(link, ctx);
                             }
                             NotificationTarget::Conversation(conv_id) => {
                                 self.active_tab = NavTab::Messages;
@@ -796,14 +974,10 @@ impl MoodleDesktopApp {
                             }
                             NotificationTarget::NotificationsTab {
                                 notification_id,
-                                course_id,
+                                link,
                             } => {
-                                if let Some(cid) = course_id {
-                                    self.active_tab = NavTab::Courses;
-                                    self.handle_courses_action(
-                                        CoursesAction::SelectCourse(cid),
-                                        ctx,
-                                    );
+                                if let Some(activity_link) = link.filter(|l| l.has_target()) {
+                                    self.navigate_to_activity_link(activity_link, ctx);
                                 } else {
                                     self.active_tab = NavTab::Notifications;
                                     self.notifications_state.expanded_id = Some(notification_id);
@@ -812,6 +986,10 @@ impl MoodleDesktopApp {
                         }
                     }
                 }
+                AppEvent::ActivityLinkResolved(res) => match res {
+                    Ok(link) => self.navigate_to_activity_link(link, ctx),
+                    Err(e) => self.show_toast(format!("Could not open activity: {e}"), true),
+                },
                 AppEvent::QuizOverviewLoaded {
                     quiz_id,
                     access_info,
@@ -1836,24 +2014,9 @@ impl eframe::App for MoodleDesktopApp {
                                     }
                                     NotificationsAction::OpenNotification {
                                         notification_id,
-                                        course_id,
-                                        open_assignments,
-                                        fallback_url,
+                                        link,
                                     } => {
-                                        if let Some(cid) = course_id {
-                                            self.active_tab = NavTab::Courses;
-                                            self.handle_courses_action(
-                                                CoursesAction::SelectCourse(cid),
-                                                ctx,
-                                            );
-                                            if open_assignments {
-                                                self.courses_state.detail_tab = Some(
-                                                    crate::ui::courses::CourseDetailTab::Assignments,
-                                                );
-                                            }
-                                        } else if let Some(url) = fallback_url {
-                                            let _ = open::that(url);
-                                        }
+                                        self.navigate_to_activity_link(link, ctx);
                                         // Mark as read on click
                                         if let Some(client) = self.client.clone() {
                                             let tx = self.tx.clone();
@@ -2060,9 +2223,13 @@ impl eframe::App for MoodleDesktopApp {
                                                 .workspace
                                                 .courses
                                                 .first()
-                                                .map(|c| NotificationTarget::Course {
-                                                    course_id: c.id,
-                                                    open_assignments: false,
+                                                .map(|c| {
+                                                    NotificationTarget::Activity(
+                                                        MoodleActivityLink {
+                                                            course_id: Some(c.id),
+                                                            ..Default::default()
+                                                        },
+                                                    )
                                                 })
                                                 .unwrap_or(NotificationTarget::Home);
                                             match self

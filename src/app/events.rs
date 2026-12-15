@@ -8,7 +8,7 @@ use crate::api::{
     PopupNotification, QuizAccessInfo, QuizAttempt, QuizAttemptDataResponse,
     QuizAttemptReviewResponse, QuizModule, SiteInfo, SitePublicConfig, SubmissionStatusResponse,
 };
-use crate::core::notifications::NotificationTarget;
+use crate::core::notifications::{MoodleActivityLink, NotificationTarget};
 use crate::core::{SavedAccount, UpdateCheckResult};
 
 /// Events delivered from background Tokio tasks and file dialogs to [`crate::app::MoodleDesktopApp`].
@@ -91,6 +91,8 @@ pub enum AppEvent {
     },
     /// Emitted when the user clicks a Windows/OS desktop toast notification.
     NotificationActivated(NotificationTarget),
+    /// Emitted after resolving a `cmid` via `core_course_get_course_module` for in-app deep linking.
+    ActivityLinkResolved(Result<MoodleActivityLink, String>),
     /// Native interactive quiz events
     QuizOverviewLoaded {
         quiz_id: i64,

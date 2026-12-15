@@ -264,6 +264,25 @@ pub struct CourseModule {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CourseModuleSummary {
+    #[serde(default, deserialize_with = "de_i64_default")]
+    pub id: i64,
+    #[serde(default, deserialize_with = "de_i64_default")]
+    pub course: i64,
+    #[serde(default, deserialize_with = "de_i64_default")]
+    pub instance: i64,
+    #[serde(default)]
+    pub modname: String,
+    #[serde(default)]
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct CourseModuleResponse {
+    pub cm: CourseModuleSummary,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CompletionData {
     #[serde(default, deserialize_with = "de_i64_default")]
     pub state: i64,

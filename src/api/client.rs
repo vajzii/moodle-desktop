@@ -295,6 +295,18 @@ impl MoodleClient {
         .await
     }
 
+    /// Resolves a course module ID (`cmid`, e.g. from `/mod/assign/view.php?id=<cmid>`)
+    /// into its parent course ID, module type, and activity instance ID.
+    pub async fn get_course_module(&self, cmid: i64) -> Result<CourseModuleSummary> {
+        let resp: CourseModuleResponse = self
+            .call(
+                "core_course_get_course_module",
+                &[("cmid", cmid.to_string())],
+            )
+            .await?;
+        Ok(resp.cm)
+    }
+
     pub async fn update_manual_completion(&self, cmid: i64, completed: bool) -> Result<()> {
         let _: Value = self
             .call_raw(

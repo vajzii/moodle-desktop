@@ -495,6 +495,23 @@ pub fn format_filesize(bytes: i64) -> String {
 }
 
 pub fn render_html(ui: &mut Ui, pal: &MoodlePalette, html: &str) {
+    let _ = render_html_with_link_handler(ui, pal, html, false);
+}
+
+/// Renders HTML blocks and intercepts internal Moodle activity/course links (such as
+/// `"Go to activity"` inside notifications) instead of opening them in an external browser.
+/// Returns `Some(href)` when an internal Moodle link was clicked.
+pub fn render_html_in_app(ui: &mut Ui, pal: &MoodlePalette, html: &str) -> Option<String> {
+    render_html_with_link_handler(ui, pal, html, true)
+}
+
+fn render_html_with_link_handler(
+    ui: &mut Ui,
+    pal: &MoodlePalette,
+    html: &str,
+    intercept_moodle_links: bool,
+) -> Option<String> {
+    let mut clicked_internal_href: Option<String> = None;
     let blocks = parse_html_blocks(html);
     for block in blocks {
         match block {
@@ -533,10 +550,27 @@ pub fn render_html(ui: &mut Ui, pal: &MoodlePalette, html: &str) {
                     });
             }
             HtmlBlock::Link { label, href } => {
+                let is_moodle_link = intercept_moodle_links
+                    && crate::core::notifications::parse_moodle_activity_url(&href).is_some();
                 ui.horizontal(|ui| {
-                    if secondary_icon_button(ui, pal, Icon::ExternalLink, &truncate_ellipsis(&label, 48))
-                        .on_hover_text(&href)
+                    if is_moodle_link {
+                        if primary_icon_button(
+                            ui,
+                            Icon::ChevronRight,
+                            &truncate_ellipsis(&label, 48),
+                        )
                         .clicked()
+                        {
+                            clicked_internal_href = Some(href.clone());
+                        }
+                    } else if secondary_icon_button(
+                        ui,
+                        pal,
+                        Icon::ExternalLink,
+                        &truncate_ellipsis(&label, 48),
+                    )
+                    .on_hover_text(&href)
+                    .clicked()
                     {
                         let _ = open::that(&href);
                     }
@@ -544,6 +578,7 @@ pub fn render_html(ui: &mut Ui, pal: &MoodlePalette, html: &str) {
             }
         }
     }
+    clicked_internal_href
 }
 
 pub fn avatar_circle(ui: &mut Ui, initials: &str, bg: Color32, size: f32) {
