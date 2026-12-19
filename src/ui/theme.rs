@@ -320,52 +320,60 @@ pub fn pill_badge(ui: &mut Ui, text: &str, bg: Color32, fg: Color32) {
 
 /// Renders a modern circular checkbox with a small, cleanly inset checkmark
 /// that fits comfortably inside the circle without touching the border.
+/// Measures wrapped label text cleanly so it works in narrow panels, full-width rows,
+/// and right-to-left toolbars without horizontal offset or clipping.
 pub fn moodle_checkbox(ui: &mut Ui, pal: &MoodlePalette, checked: &mut bool, label: &str) -> bool {
     let mut changed = false;
-    let resp = ui
-        .allocate_ui_with_layout(
-            Vec2::new(ui.available_width(), 24.0),
-            egui::Layout::left_to_right(egui::Align::Center),
-            |ui| {
-                let circle_size = 18.0;
-                let (rect, box_resp) =
-                    ui.allocate_exact_size(Vec2::splat(circle_size), Sense::click());
-                let c = rect.center();
-                let r = circle_size * 0.5;
+    let avail_w = ui.available_width().max(80.0);
+    let circle_size = 18.0;
+    let gap = 8.0;
+    let label_max_w = (avail_w - circle_size - gap).max(40.0);
 
-                if *checked {
-                    ui.painter().circle_filled(c, r, MOODLE_ORANGE);
-                    // Crisp small inset tick strictly inside the circle (radius ~4.5px)
-                    let tick_stroke = Stroke::new(1.7_f32, Color32::WHITE);
-                    let p0 = Pos2::new(c.x - 3.6, c.y + 0.2);
-                    let p1 = Pos2::new(c.x - 1.0, c.y + 2.8);
-                    let p2 = Pos2::new(c.x + 3.8, c.y - 2.6);
-                    ui.painter().line_segment([p0, p1], tick_stroke);
-                    ui.painter().line_segment([p1, p2], tick_stroke);
-                } else {
-                    ui.painter().circle_filled(c, r, pal.bg_input);
-                    let border_col = if box_resp.hovered() {
-                        MOODLE_ORANGE
-                    } else {
-                        pal.border
-                    };
-                    ui.painter()
-                        .circle_stroke(c, r - 0.5, Stroke::new(1.2_f32, border_col));
-                }
+    let galley = ui.painter().layout(
+        label.to_string(),
+        FontId::proportional(12.5),
+        pal.text_primary,
+        label_max_w,
+    );
+    let text_size = galley.size();
+    let row_h = text_size.y.max(circle_size).ceil() + 2.0;
+    let row_w = (circle_size + gap + text_size.x).min(avail_w);
 
-                ui.add_space(8.0);
-                let lbl_resp = ui.add(
-                    egui::Label::new(RichText::new(label).size(12.5).color(pal.text_primary))
-                        .sense(Sense::click()),
-                );
-                if box_resp.clicked() || lbl_resp.clicked() {
-                    *checked = !*checked;
-                    changed = true;
-                }
-            },
-        )
-        .response;
-    let _ = resp;
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(row_w, row_h), Sense::click());
+    if ui.is_rect_visible(rect) {
+        let r = circle_size * 0.5;
+        let c = Pos2::new(rect.left() + r, rect.center().y);
+
+        if *checked {
+            ui.painter().circle_filled(c, r, MOODLE_ORANGE);
+            let tick_stroke = Stroke::new(1.7_f32, Color32::WHITE);
+            let p0 = Pos2::new(c.x - 3.6, c.y + 0.2);
+            let p1 = Pos2::new(c.x - 1.0, c.y + 2.8);
+            let p2 = Pos2::new(c.x + 3.8, c.y - 2.6);
+            ui.painter().line_segment([p0, p1], tick_stroke);
+            ui.painter().line_segment([p1, p2], tick_stroke);
+        } else {
+            ui.painter().circle_filled(c, r, pal.bg_input);
+            let border_col = if resp.hovered() {
+                MOODLE_ORANGE
+            } else {
+                pal.border
+            };
+            ui.painter()
+                .circle_stroke(c, r - 0.5, Stroke::new(1.2_f32, border_col));
+        }
+
+        let text_pos = Pos2::new(
+            rect.left() + circle_size + gap,
+            rect.center().y - text_size.y * 0.5,
+        );
+        ui.painter().galley(text_pos, galley, pal.text_primary);
+    }
+
+    if resp.clicked() {
+        *checked = !*checked;
+        changed = true;
+    }
     changed
 }
 
