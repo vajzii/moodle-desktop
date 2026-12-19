@@ -1409,6 +1409,7 @@ impl MoodleDesktopApp {
                                     self.navigate_to_activity_link(activity_link, ctx);
                                 } else {
                                     self.active_tab = NavTab::Notifications;
+                                    self.notifications_state.selected_category = None;
                                     self.notifications_state.expanded_id = Some(notification_id);
                                 }
                             }

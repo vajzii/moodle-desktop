@@ -44,6 +44,195 @@ impl MoodleActivityLink {
     }
 }
 
+/// High-level category used to group and filter Moodle notifications in the UI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum NotificationCategory {
+    Assignments,
+    Grades,
+    Forums,
+    Quizzes,
+    Deadlines,
+    Messages,
+    Other,
+}
+
+impl NotificationCategory {
+    pub const ALL: [Self; 7] = [
+        Self::Assignments,
+        Self::Grades,
+        Self::Forums,
+        Self::Quizzes,
+        Self::Deadlines,
+        Self::Messages,
+        Self::Other,
+    ];
+
+    /// Plural display label for filter chips.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Assignments => "Assignments",
+            Self::Grades => "Grades",
+            Self::Forums => "Forums",
+            Self::Quizzes => "Quizzes",
+            Self::Deadlines => "Deadlines",
+            Self::Messages => "Messages",
+            Self::Other => "Other",
+        }
+    }
+
+    /// Concise singular label for per-notification card badges.
+    pub fn badge_label(self) -> &'static str {
+        match self {
+            Self::Assignments => "Assignment",
+            Self::Grades => "Grade",
+            Self::Forums => "Forum",
+            Self::Quizzes => "Quiz",
+            Self::Deadlines => "Deadline",
+            Self::Messages => "Message",
+            Self::Other => "Other",
+        }
+    }
+}
+
+/// Classifies a Moodle [`PopupNotification`] into a user-facing [`NotificationCategory`]
+/// using its `component`, `eventtype`, `contexturl`, and subject/message fallbacks.
+pub fn classify_notification(notif: &PopupNotification) -> NotificationCategory {
+    let component = notif.component.trim().to_ascii_lowercase();
+    let eventtype = notif.eventtype.trim().to_ascii_lowercase();
+    let url_path = notif
+        .contexturl
+        .as_deref()
+        .and_then(|u| url::Url::parse(u.trim()).ok())
+        .map(|u| u.path().to_ascii_lowercase())
+        .unwrap_or_default();
+
+    // 1. Messages
+    if component == "core_message"
+        || component.starts_with("message_")
+        || eventtype == "message"
+        || eventtype.contains("instantmessage")
+        || eventtype.contains("messagecontact")
+        || url_path.contains("/message/")
+    {
+        return NotificationCategory::Messages;
+    }
+
+    // 2. Deadlines & calendar reminders (takes precedence over mod_assign / mod_quiz)
+    if component.contains("calendar")
+        || matches!(
+            eventtype.as_str(),
+            "due" | "close" | "expectcompletionon" | "gradingdue" | "reminder" | "deadline"
+        )
+        || eventtype.contains("due_soon")
+        || eventtype.contains("due_digest")
+        || eventtype.contains("overdue")
+        || eventtype.contains("open_soon")
+        || eventtype.contains("deadline")
+        || eventtype.contains("reminder")
+    {
+        return NotificationCategory::Deadlines;
+    }
+
+    let is_forum = component == "mod_forum"
+        || component.contains("forum")
+        || matches!(eventtype.as_str(), "posts" | "digests")
+        || url_path.contains("/mod/forum/");
+
+    let subject_lower = decode_moodle_text(&notif.subject).to_ascii_lowercase();
+    let small_lower = decode_moodle_text(&notif.smallmessage).to_ascii_lowercase();
+
+    // Text-based deadline fallback (never overrides forum discussions mentioning a deadline)
+    if !is_forum
+        && (subject_lower.contains("deadline")
+            || subject_lower.contains("due tomorrow")
+            || subject_lower.contains("due soon")
+            || contains_word(&subject_lower, "overdue"))
+    {
+        return NotificationCategory::Deadlines;
+    }
+
+    // 3. Grades & feedback
+    if component.contains("grade")
+        || component.contains("grading")
+        || eventtype.contains("grade")
+        || url_path.contains("/grade/")
+    {
+        return NotificationCategory::Grades;
+    }
+
+    // Moodle's mod_assign / mod_quiz / mod_workshop send grading alerts under their module
+    // component with generic eventtype (e.g. `assign_notification`), so check subject/preview.
+    if !is_forum
+        && (component.is_empty()
+            || component == "moodle"
+            || component == "core"
+            || component == "mod_assign"
+            || component == "mod_quiz"
+            || component == "mod_workshop")
+    {
+        let text_has_grade = |s: &str| {
+            contains_word(s, "graded")
+                || s.contains("new grade")
+                || s.contains("grade has been")
+                || s.contains("posted some feedback")
+                || s.contains("posted feedback")
+                || s.contains("provided some feedback")
+                || s.contains("feedback on your")
+        };
+        if text_has_grade(&subject_lower) || text_has_grade(&small_lower) {
+            return NotificationCategory::Grades;
+        }
+    }
+
+    // 4. Forums & announcements
+    if is_forum {
+        return NotificationCategory::Forums;
+    }
+
+    // 5. Quizzes
+    if component == "mod_quiz"
+        || component.contains("quiz")
+        || eventtype.contains("quiz")
+        || url_path.contains("/mod/quiz/")
+    {
+        return NotificationCategory::Quizzes;
+    }
+
+    // 6. Assignments & workshops
+    if component == "mod_assign"
+        || component == "mod_workshop"
+        || component.contains("assign")
+        || eventtype.contains("assign")
+        || eventtype.contains("submission")
+        || url_path.contains("/mod/assign/")
+        || url_path.contains("/mod/workshop/")
+    {
+        return NotificationCategory::Assignments;
+    }
+
+    // 7. Everything else (system notices, badges, enrolments, third-party activities)
+    NotificationCategory::Other
+}
+
+fn contains_word(haystack: &str, word: &str) -> bool {
+    if word.is_empty() {
+        return false;
+    }
+    let bytes = haystack.as_bytes();
+    let mut start = 0;
+    while let Some(rel) = haystack[start..].find(word) {
+        let idx = start + rel;
+        let end = idx + word.len();
+        let left_ok = idx == 0 || !bytes[idx - 1].is_ascii_alphanumeric();
+        let right_ok = end == bytes.len() || !bytes[end].is_ascii_alphanumeric();
+        if left_ok && right_ok {
+            return true;
+        }
+        start = idx + 1;
+    }
+    false
+}
+
 /// Destination opened inside Moodle Desktop when the user clicks an OS toast notification.
 #[derive(Debug, Clone)]
 pub enum NotificationTarget {
@@ -786,6 +975,169 @@ mod tests {
         .unwrap();
         assert_eq!(grade_link.course_id, Some(19));
         assert_eq!(grade_link.modname.as_deref(), Some("grades"));
+    }
+
+    fn make_notif(
+        component: &str,
+        eventtype: &str,
+        subject: &str,
+        smallmessage: &str,
+        contexturl: Option<&str>,
+    ) -> PopupNotification {
+        PopupNotification {
+            id: 1,
+            subject: subject.into(),
+            shortenedsubject: None,
+            text: String::new(),
+            fullmessage: String::new(),
+            fullmessagehtml: String::new(),
+            smallmessage: smallmessage.into(),
+            component: component.into(),
+            eventtype: eventtype.into(),
+            contexturl: contexturl.map(str::to_string),
+            contexturlname: None,
+            timecreated: 0,
+            timecreatedpretty: None,
+            read: false,
+            userfromfullname: None,
+        }
+    }
+
+    #[test]
+    fn test_classify_notification_categories() {
+        // Assignment graded -> Grades
+        let graded = make_notif(
+            "mod_assign",
+            "assign_notification",
+            "Prof. Elena Vance graded Lab 3: Balanced Search Trees",
+            "Graded 96/100",
+            Some("https://moodle.example.edu/mod/assign/view.php?id=3022"),
+        );
+        assert_eq!(classify_notification(&graded), NotificationCategory::Grades);
+
+        // Moodle default feedback text -> Grades
+        let feedback = make_notif(
+            "mod_assign",
+            "assign_notification",
+            "Prof. Vance has posted some feedback on your assignment submission",
+            "",
+            Some("https://moodle.example.edu/mod/assign/view.php?id=3022"),
+        );
+        assert_eq!(
+            classify_notification(&feedback),
+            NotificationCategory::Grades
+        );
+
+        // Gradebook URL -> Grades
+        let gradebook = make_notif(
+            "moodle",
+            "notices",
+            "Course total updated",
+            "",
+            Some("https://moodle.example.edu/grade/report/user/index.php?id=101"),
+        );
+        assert_eq!(
+            classify_notification(&gradebook),
+            NotificationCategory::Grades
+        );
+
+        // Assignment submission receipt -> Assignments
+        let assign_sub = make_notif(
+            "mod_assign",
+            "assign_notification",
+            "You have made a submission for Lab 4",
+            "Submission receipt",
+            Some("https://moodle.example.edu/mod/assign/view.php?id=3012"),
+        );
+        assert_eq!(
+            classify_notification(&assign_sub),
+            NotificationCategory::Assignments
+        );
+
+        // Deadline reminder -> Deadlines
+        let deadline = make_notif(
+            "mod_assign",
+            "due",
+            "Deadline reminder: Lab 4 due tomorrow",
+            "",
+            Some("https://moodle.example.edu/mod/assign/view.php?id=3012"),
+        );
+        assert_eq!(
+            classify_notification(&deadline),
+            NotificationCategory::Deadlines
+        );
+
+        // Moodle 4.4+ quiz open soon -> Deadlines
+        let quiz_soon = make_notif(
+            "mod_quiz",
+            "quiz_open_soon",
+            "Quiz 3 opens soon",
+            "",
+            Some("https://moodle.example.edu/mod/quiz/view.php?id=3021"),
+        );
+        assert_eq!(
+            classify_notification(&quiz_soon),
+            NotificationCategory::Deadlines
+        );
+
+        // Quiz submission confirmation -> Quizzes
+        let quiz_conf = make_notif(
+            "mod_quiz",
+            "confirmation",
+            "Submission confirmation for Quiz 3",
+            "",
+            Some("https://moodle.example.edu/mod/quiz/view.php?id=3021"),
+        );
+        assert_eq!(
+            classify_notification(&quiz_conf),
+            NotificationCategory::Quizzes
+        );
+
+        // Forum post mentioning "graded" and "deadline" stays in Forums
+        let forum_post = make_notif(
+            "mod_forum",
+            "posts",
+            "Midterm graded & Lab 4 deadline extended",
+            "Check your grades and updated deadline.",
+            Some("https://moodle.example.edu/mod/forum/discuss.php?d=5101"),
+        );
+        assert_eq!(
+            classify_notification(&forum_post),
+            NotificationCategory::Forums
+        );
+
+        // Instant message -> Messages
+        let msg = make_notif(
+            "moodle",
+            "instantmessage",
+            "New message from Prof. Elena Vance",
+            "Hi Alex!",
+            Some("https://moodle.example.edu/message/index.php"),
+        );
+        assert_eq!(classify_notification(&msg), NotificationCategory::Messages);
+
+        // Badge / system notice -> Other
+        let badge = make_notif(
+            "moodle",
+            "badgerecipientnotice",
+            "You have been awarded a new badge",
+            "Algorithms Ace",
+            None,
+        );
+        assert_eq!(classify_notification(&badge), NotificationCategory::Other);
+
+        // Word-boundary check: "upgraded" must not trigger "graded"
+        let sys_upgrade = make_notif(
+            "moodle",
+            "notices",
+            "Site upgraded to Moodle 4.5",
+            "Maintenance complete.",
+            None,
+        );
+        assert_eq!(
+            classify_notification(&sys_upgrade),
+            NotificationCategory::Other
+        );
     }
 
     #[cfg(target_os = "windows")]

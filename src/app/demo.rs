@@ -665,6 +665,57 @@ pub fn build_demo_session() -> (SavedAccount, WorkspaceState) {
             read: true,
             userfromfullname: Some("Dr. Marcus Chen".into()),
         },
+        PopupNotification {
+            id: 904,
+            subject: "Quiz 3: Dynamic Programming & Greedy Proofs is now open".into(),
+            shortenedsubject: Some("Quiz 3 is open in CS-301".into()),
+            text: "Quiz 3 is now open in CS-301. You have 30 minutes once you begin your attempt.".into(),
+            fullmessage: "Quiz 3 is now open in CS-301. You have 30 minutes once you begin your attempt.".into(),
+            fullmessagehtml: String::new(),
+            smallmessage: "CS-301 · 10 questions, 30 min time limit.".into(),
+            component: "mod_quiz".into(),
+            eventtype: "confirmation".into(),
+            contexturl: Some("https://moodle.northbridge.edu/mod/quiz/view.php?id=3021".into()),
+            contexturlname: Some("Quiz 3: Dynamic Programming & Greedy Proofs".into()),
+            timecreated: now - 14 * hour,
+            timecreatedpretty: Some("14 hours ago".into()),
+            read: true,
+            userfromfullname: Some("Northbridge Moodle".into()),
+        },
+        PopupNotification {
+            id: 905,
+            subject: "You have made a submission for Lab 3: Balanced Search Trees".into(),
+            shortenedsubject: Some("Lab 3 submission receipt".into()),
+            text: "Your file submission avl_tree_arivera.zip was received for Lab 3: Balanced Search Trees.".into(),
+            fullmessage: "Your file submission avl_tree_arivera.zip was received for Lab 3: Balanced Search Trees.".into(),
+            fullmessagehtml: String::new(),
+            smallmessage: "Submitted avl_tree_arivera.zip in CS-301.".into(),
+            component: "mod_assign".into(),
+            eventtype: "assign_notification".into(),
+            contexturl: Some("https://moodle.northbridge.edu/mod/assign/view.php?id=3022".into()),
+            contexturlname: Some("Lab 3: Balanced Search Trees".into()),
+            timecreated: now - 6 * day,
+            timecreatedpretty: Some("6 days ago".into()),
+            read: true,
+            userfromfullname: Some("Northbridge Moodle".into()),
+        },
+        PopupNotification {
+            id: 906,
+            subject: "You earned the Graph Theory Explorer badge".into(),
+            shortenedsubject: Some("New badge awarded".into()),
+            text: "Congratulations! You completed all Week 8 modules in CS-301 and earned the Graph Theory Explorer badge.".into(),
+            fullmessage: "Congratulations! You completed all Week 8 modules in CS-301 and earned the Graph Theory Explorer badge.".into(),
+            fullmessagehtml: String::new(),
+            smallmessage: "Completed all Week 8 modules in CS-301.".into(),
+            component: "moodle".into(),
+            eventtype: "badgerecipientnotice".into(),
+            contexturl: Some("https://moodle.northbridge.edu/course/view.php?id=101".into()),
+            contexturlname: Some("Algorithms & Data Structures".into()),
+            timecreated: now - 8 * day,
+            timecreatedpretty: Some("8 days ago".into()),
+            read: true,
+            userfromfullname: Some("Northbridge University".into()),
+        },
     ];
 
     let conv1_messages = vec![
@@ -794,13 +845,15 @@ pub fn build_demo_session() -> (SavedAccount, WorkspaceState) {
         },
     ];
 
+    let unread_notifications = notifications.iter().filter(|n| !n.read).count() as i64;
+
     let mut ws = WorkspaceState {
         site_info,
         courses,
         recent_courses,
         timeline_events,
         notifications,
-        unread_notifications: 2,
+        unread_notifications,
         conversations,
         ..Default::default()
     };
