@@ -91,6 +91,7 @@ pub struct MoodleDesktopApp {
     storage: StorageRepository,
     notifications: NotificationService,
     tray: Option<SystemTrayController>,
+    tray_rx: Receiver<TrayAction>,
     logo_texture: egui::TextureHandle,
     settings: AppSettings,
 
@@ -146,6 +147,18 @@ impl MoodleDesktopApp {
     ) -> Self {
         configure_fonts(&cc.egui_ctx);
 
+        // Capture the native root HWND on Windows so tray clicks / "Open Moodle Desktop"
+        // can restore the window immediately even while hidden (SW_HIDE suppresses WM_PAINT).
+        #[cfg(target_os = "windows")]
+        {
+            use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+            if let Ok(wh) = cc.window_handle() {
+                if let RawWindowHandle::Win32(h) = wh.as_raw() {
+                    crate::core::register_main_window_handle(h.hwnd.get());
+                }
+            }
+        }
+
         let (tx, rx) = mpsc::channel();
         let storage = if demo_mode {
             StorageRepository::open_ephemeral().expect("Failed to open demo storage")
@@ -182,11 +195,15 @@ impl MoodleDesktopApp {
             storage.get_active_account().unwrap_or(None)
         };
 
+        let (tray_tx, tray_rx) = mpsc::channel();
         let tray = if capture_demo_dir.is_some() {
             None
         } else {
             match SystemTrayController::new() {
-                Ok(t) => Some(t),
+                Ok(t) => {
+                    t.start_event_pump(cc.egui_ctx.clone(), tray_tx);
+                    Some(t)
+                }
                 Err(e) => {
                     warn!("System tray unavailable: {e}");
                     None
@@ -223,6 +240,7 @@ impl MoodleDesktopApp {
             storage,
             notifications,
             tray,
+            tray_rx,
             logo_texture,
             settings,
             screen: if demo_mode || active_account.is_some() {
@@ -1595,15 +1613,10 @@ impl MoodleDesktopApp {
     }
 
     fn handle_tray_events(&mut self, ctx: &egui::Context) {
-        let actions = self
-            .tray
-            .as_ref()
-            .map(|t| t.poll_actions())
-            .unwrap_or_default();
-
-        for action in actions {
+        while let Ok(action) = self.tray_rx.try_recv() {
             match action {
                 TrayAction::ShowWindow => {
+                    crate::core::restore_main_window_native();
                     ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Focus);

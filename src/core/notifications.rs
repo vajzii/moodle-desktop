@@ -911,6 +911,7 @@ fn listen_windows_activation(
             resp,
             NotificationResponse::Default | NotificationResponse::Action(_)
         ) {
+            crate::core::tray::restore_main_window_native();
             let _ = tx.send(AppEvent::NotificationActivated(target));
             ctx.request_repaint();
         }

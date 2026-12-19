@@ -32,6 +32,7 @@ directories = "6"
 notify-rust = "4"
 tray-icon = "0.19"
 rfd = "0.15"
+raw-window-handle = "0.6"
 
 # Image decoding (app icon + in-app image previews), HTML parsing & diagnostics
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }

@@ -15,5 +15,8 @@ pub use config::{AppSettings, RecentSite, ReleaseChannel, SavedAccount};
 pub use identity::AppIdentity;
 pub use notifications::NotificationService;
 pub use storage::StorageRepository;
-pub use tray::{load_moodle_logo_color_image, SystemTrayController, TrayAction};
+pub use tray::{
+    load_moodle_logo_color_image, register_main_window_handle, restore_main_window_native,
+    SystemTrayController, TrayAction,
+};
 pub use updater::{UpdateRelease, UpdateService, UpdateStatus};
