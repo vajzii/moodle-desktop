@@ -6,6 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 and [Conventional Commits](https://www.conventionalcommits.org/).
 
+## [1.3.0] - 2026-12-20
+
+### Added
+- **Notification Category Filter Chips & Per-Card Badges**: Filter Moodle alerts by category (`Assignments`, `Grades`, `Forums`, `Quizzes`, `Deadlines`, `Messages`, `Other`) with live counts and color-coded badges on each notification card.
+- **Drag-and-Drop Assignment Uploads & Rich Inline Previews**: Drag and drop files directly onto assignment submission panels, inspect attached images in a full in-app lightbox viewer, and render rich HTML tables and syntax-styled code blocks inline.
+- **Offline Demo Mode & Automated Screenshot Capture (`--demo`)**: Launch Moodle Desktop with realistic offline sample data and capture full UI showcase screenshots without signing into a live Moodle instance.
+
+### Fixed
+- **Windows System Tray & Toast Restore**: Restoring the hidden window from **"Open Moodle Desktop"**, tray icon clicks, or OS toast notifications now wakes and brings the window to the foreground immediately via native Win32 window activation.
+- **Wrapped Checkbox Layout**: Fixed horizontal offset and label clipping on narrow panels by measuring and painting wrapped checkbox labels cleanly.
+- **Moodle Mobile HTTP Headers**: Aligned the HTTP `User-Agent` and `Accept` / `Accept-Language` headers with the standard Moodle Mobile client.
+
 ## [1.2.0] - 2026-12-15
 
 ### Added
