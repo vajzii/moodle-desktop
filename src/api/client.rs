@@ -37,10 +37,23 @@ pub struct MoodleClient {
     pub token: String,
 }
 
+/// Official Moodle Mobile Android/WebView User-Agent (avoids custom non-standard client tags).
+const MOODLE_MOBILE_UA: &str = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36 MoodleMobile 4.5.0";
+
 impl MoodleClient {
     pub fn build_http() -> Result<Client> {
+        let mut default_headers = reqwest::header::HeaderMap::new();
+        default_headers.insert(
+            reqwest::header::ACCEPT,
+            reqwest::header::HeaderValue::from_static("application/json, text/plain, */*"),
+        );
+        default_headers.insert(
+            reqwest::header::ACCEPT_LANGUAGE,
+            reqwest::header::HeaderValue::from_static("en-US,en;q=0.9"),
+        );
         Client::builder()
-            .user_agent("MoodleMobile 4.5.0 (MoodleDesktopRust)")
+            .user_agent(MOODLE_MOBILE_UA)
+            .default_headers(default_headers)
             .timeout(Duration::from_secs(25))
             .connect_timeout(Duration::from_secs(12))
             .build()
